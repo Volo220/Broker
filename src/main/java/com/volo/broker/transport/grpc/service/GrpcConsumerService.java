@@ -9,29 +9,67 @@ import com.volo.broker.broker.command.model.AckCommand;
 import com.volo.broker.broker.command.model.DisconnectCommand;
 import com.volo.broker.broker.command.model.NackCommand;
 import com.volo.broker.broker.command.model.SubscribeCommand;
+import com.volo.broker.buffer.BoundedByteArrayPool;
 import com.volo.broker.transport.grpc.SafeGrpcObserver;
 import com.volo.broker.transport.grpc.adapter.GrpcConsumerChannelAdapter;
+import com.volo.broker.transport.grpc.codec.outbound.ConsumerFrame;
+import com.volo.broker.transport.grpc.codec.outbound.ConsumerResponseMarshaller;
+import com.volo.broker.transport.grpc.codec.outbound.DeliveryFrameLayoutCalculator;
+import com.volo.broker.transport.grpc.codec.outbound.DeliveryFramePrefixEncoder;
 import com.volo.broker.transport.grpc.connection.ConsumerConnection;
 import com.volo.broker.transport.grpc.connection.ConsumerConnectionRegistry;
 import com.volo.broker.transport.grpc.mapper.GrpcErrorMapper;
-
+import io.grpc.BindableService;
+import io.grpc.MethodDescriptor;
+import io.grpc.ServerServiceDefinition;
+import io.grpc.stub.ServerCalls;
 import io.grpc.stub.StreamObserver;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Objects;
 
 @Component
-public class GrpcConsumerService extends ConsumerServiceGrpc.ConsumerServiceImplBase {
+public class GrpcConsumerService implements BindableService {
     private final CommandBus commandBus;
     private final ConsumerConnectionRegistry registry;
+    private final ConsumerResponseMarshaller responseMarshaller;
 
     public GrpcConsumerService(CommandBus commandBus, ConsumerConnectionRegistry registry) {
+        this(commandBus, registry, new ConsumerResponseMarshaller(
+                new DeliveryFrameLayoutCalculator(),
+                new DeliveryFramePrefixEncoder(),
+                new BoundedByteArrayPool()
+        ));
+    }
+
+    @Autowired
+    public GrpcConsumerService(
+            CommandBus commandBus,
+            ConsumerConnectionRegistry registry,
+            ConsumerResponseMarshaller responseMarshaller
+    ) {
         this.commandBus = Objects.requireNonNull(commandBus, "commandBus must not be null");
         this.registry = Objects.requireNonNull(registry, "registry must not be null");
+        this.responseMarshaller = Objects.requireNonNull(responseMarshaller, "responseMarshaller must not be null");
     }
 
     @Override
-    public StreamObserver<ConsumerRequest> openChannel(StreamObserver<BrokerResponse> responseObserver) {
+    public ServerServiceDefinition bindService() {
+        MethodDescriptor<ConsumerRequest, ConsumerFrame> method = ConsumerServiceGrpc
+                .getOpenChannelMethod()
+                .toBuilder(
+                        ConsumerServiceGrpc.getOpenChannelMethod().getRequestMarshaller(),
+                        responseMarshaller
+                )
+                .build();
+
+        return ServerServiceDefinition.builder(ConsumerServiceGrpc.SERVICE_NAME)
+                .addMethod(method, ServerCalls.asyncBidiStreamingCall(this::openChannel))
+                .build();
+    }
+
+    public StreamObserver<ConsumerRequest> openChannel(StreamObserver<ConsumerFrame> responseObserver) {
         ConsumerConnection connection = new ConsumerConnection(new SafeGrpcObserver<>(responseObserver), commandBus);
         GrpcConsumerChannelAdapter adapter = new GrpcConsumerChannelAdapter(connection);
         registry.register(connection);

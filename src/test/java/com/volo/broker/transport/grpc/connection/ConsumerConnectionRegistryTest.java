@@ -1,9 +1,9 @@
 package com.volo.broker.transport.grpc.connection;
 
-import com.custombroker.grpc.BrokerResponse;
 import com.volo.broker.TestStreamObserver;
 import com.volo.broker.broker.command.CommandBus;
 import com.volo.broker.transport.grpc.SafeGrpcObserver;
+import com.volo.broker.transport.grpc.codec.outbound.ConsumerFrame;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,7 +16,7 @@ class ConsumerConnectionRegistryTest {
         ConsumerConnectionRegistry registry = new ConsumerConnectionRegistry();
 
         ConsumerConnection connection = new ConsumerConnection(
-                new SafeGrpcObserver<>(new TestStreamObserver<BrokerResponse>()),
+                new SafeGrpcObserver<>(new TestStreamObserver<ConsumerFrame>()),
                 mock(CommandBus.class)
         );
 
@@ -31,7 +31,7 @@ class ConsumerConnectionRegistryTest {
         ConsumerConnectionRegistry registry = new ConsumerConnectionRegistry();
 
         ConsumerConnection connection = new ConsumerConnection(
-                new SafeGrpcObserver<>(new TestStreamObserver<BrokerResponse>()),
+                new SafeGrpcObserver<>(new TestStreamObserver<ConsumerFrame>()),
                 mock(CommandBus.class)
         );
 
@@ -47,7 +47,7 @@ class ConsumerConnectionRegistryTest {
         ConsumerConnectionRegistry registry = new ConsumerConnectionRegistry();
 
         ConsumerConnection connection = new ConsumerConnection(
-                new SafeGrpcObserver<>(new TestStreamObserver<BrokerResponse>()),
+                new SafeGrpcObserver<>(new TestStreamObserver<ConsumerFrame>()),
                 mock(CommandBus.class)
         );
 

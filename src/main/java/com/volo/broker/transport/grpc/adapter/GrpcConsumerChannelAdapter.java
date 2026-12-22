@@ -1,22 +1,25 @@
 package com.volo.broker.transport.grpc.adapter;
 
-import com.custombroker.grpc.BrokerResponse;
-import com.custombroker.grpc.MessageDelivery;
+import com.volo.broker.broker.message.MessageDelivery;
 import com.volo.broker.broker.subscription.ConsumerChannel;
 import com.volo.broker.transport.grpc.SafeGrpcObserver;
+import com.volo.broker.transport.grpc.codec.outbound.ConsumerFrame;
 import com.volo.broker.transport.grpc.connection.ConsumerConnection;
-import com.volo.broker.transport.grpc.mapper.GrpcMessageConverters;
 
 import io.grpc.stub.StreamObserver;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class GrpcConsumerChannelAdapter implements ConsumerChannel {
+    private static final Logger log = LoggerFactory.getLogger(GrpcConsumerChannelAdapter.class);
+
     private final ConsumerConnection connection;
 
     public GrpcConsumerChannelAdapter(ConsumerConnection connection) {
         this.connection = connection;
     }
 
-    public GrpcConsumerChannelAdapter(StreamObserver<BrokerResponse> responseObserver) {
+    public GrpcConsumerChannelAdapter(StreamObserver<ConsumerFrame> responseObserver) {
         this(new ConsumerConnection(new SafeGrpcObserver<>(responseObserver), null));
     }
 
@@ -31,19 +34,15 @@ public class GrpcConsumerChannelAdapter implements ConsumerChannel {
     }
 
     @Override
-    public void send(com.volo.broker.broker.message.MessageDelivery delivery) {
-        MessageDelivery protoDelivery = MessageDelivery.newBuilder()
-                .setDeliveryTag(delivery.deliveryTag())
-                .setMessage(GrpcMessageConverters.toProtoMessage(delivery.message()))
-                .setRedelivered(delivery.message().isRedelivered())
-                .setDeliveryAttempt(delivery.message().getDeliveryAttempt())
-                .build();
-
+    public void send(MessageDelivery delivery) {
         try {
-            connection.send(BrokerResponse.newBuilder()
-                    .setDelivery(protoDelivery)
-                    .build());
+            connection.send(new ConsumerFrame.Delivery(delivery));
         } catch (Exception e) {
+            log.warn("Failed to deliver message (consumerTag={}, deliveryTag={}, payloadBytes={}): closing connection",
+                    connection.consumerTag(),
+                    delivery.deliveryTag(),
+                    delivery.message().getPayload().size(),
+                    e);
             connection.close();
         }
     }

@@ -11,6 +11,8 @@ import java.util.Objects;
  */
 public final class ProtobufWireReader {
 
+    private static final byte[] EMPTY_BYTES = new byte[0];
+
     private final InputStream in;
     private int currentTag;
 
@@ -114,7 +116,7 @@ public final class ProtobufWireReader {
      */
     public byte[] readBytes(int length) throws IOException {
         if (length <= 0) {
-            return new byte[0];
+            return EMPTY_BYTES;
         }
         byte[] bytes = in.readNBytes(length);
         if (bytes.length < length) {

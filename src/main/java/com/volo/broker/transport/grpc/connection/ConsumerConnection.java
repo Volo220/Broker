@@ -4,6 +4,7 @@ import com.custombroker.grpc.BrokerResponse;
 import com.volo.broker.broker.command.CommandBus;
 import com.volo.broker.broker.command.model.DisconnectCommand;
 import com.volo.broker.transport.grpc.SafeGrpcObserver;
+import com.volo.broker.transport.grpc.codec.outbound.ConsumerFrame;
 
 import java.util.Objects;
 import java.util.UUID;
@@ -13,12 +14,12 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class ConsumerConnection implements TrackableConnection {
     private final String connectionId = UUID.randomUUID().toString();
     private final String consumerTag = UUID.randomUUID().toString();
-    private final SafeGrpcObserver<BrokerResponse> observer;
+    private final SafeGrpcObserver<ConsumerFrame> observer;
     private final CommandBus commandBus;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final AtomicLong lastSeenAt = new AtomicLong(System.currentTimeMillis());
 
-    public ConsumerConnection(SafeGrpcObserver<BrokerResponse> observer, CommandBus commandBus) {
+    public ConsumerConnection(SafeGrpcObserver<ConsumerFrame> observer, CommandBus commandBus) {
         this.observer = Objects.requireNonNull(observer, "observer must not be null");
         this.commandBus = commandBus;
     }
@@ -47,10 +48,18 @@ public final class ConsumerConnection implements TrackableConnection {
         lastSeenAt.set(System.currentTimeMillis());
     }
 
-    public void send(BrokerResponse response) {
+    public void send(ConsumerFrame frame) {
         if (!isClosed()) {
-            observer.onNext(response);
+            observer.onNext(frame);
         }
+    }
+
+    public void send(BrokerResponse response) {
+        sendProto(response);
+    }
+
+    public void sendProto(BrokerResponse response) {
+        send(new ConsumerFrame.Proto(response));
     }
 
     @Override

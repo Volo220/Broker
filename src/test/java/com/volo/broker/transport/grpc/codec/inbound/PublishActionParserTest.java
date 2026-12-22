@@ -153,4 +153,66 @@ class PublishActionParserTest {
         @Override public boolean byteBufferSupported() { return true; }
         @Override public ByteBuffer getByteBuffer() { return ByteBuffer.wrap(buf, pos, count - pos).asReadOnlyBuffer(); }
     }
+
+    @Test
+    @DisplayName("Rejects truncated KnownLength stream before allocating payload buffer")
+    void parse_shouldRejectWhenPayloadLengthExceedsKnownLengthAvailable() {
+        AtomicBoolean allocateCalled = new AtomicBoolean(false);
+        PayloadAllocator spyAllocator = new PayloadAllocator() {
+            @Override
+            public Payload allocateFrom(InputStream in, int size) {
+                allocateCalled.set(true);
+                return Payload.empty();
+            }
+
+            @Override public Payload allocate(int size, PayloadWriter writer) { return Payload.empty(); }
+            @Override public long usedDirectBytes() { return 0; }
+            @Override public long liveBuffers() { return 0; }
+        };
+
+        PublishActionParser customParser = new PublishActionParser(spyAllocator, properties);
+
+        // Wire: field 3 (tag = (3 << 3) | 2 = 0x1A), varint len = 500, but only 5 bytes remain in KnownLength stream
+        byte[] wire = new byte[] { 0x1A, (byte) 0xF4, 0x03, 1, 2, 3, 4, 5 };
+        InputStream knownLengthStream = new KnownLengthByteArrayInputStream(wire);
+
+        PublisherFrame frame = customParser.parse(new ProtobufWireReader(knownLengthStream));
+
+        assertThat(frame).isInstanceOf(PublisherFrame.Invalid.class);
+        assertThat(allocateCalled.get()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Rejects negative varint payload length without allocating")
+    void parse_shouldRejectNegativePayloadLength() {
+        AtomicBoolean allocateCalled = new AtomicBoolean(false);
+        PayloadAllocator spyAllocator = new PayloadAllocator() {
+            @Override
+            public Payload allocateFrom(InputStream in, int size) {
+                allocateCalled.set(true);
+                return Payload.empty();
+            }
+
+            @Override public Payload allocate(int size, PayloadWriter writer) { return Payload.empty(); }
+            @Override public long usedDirectBytes() { return 0; }
+            @Override public long liveBuffers() { return 0; }
+        };
+
+        PublishActionParser customParser = new PublishActionParser(spyAllocator, properties);
+
+        // Wire: field 3 (0x1A), varint -1 (5 bytes 0xFF 0xFF 0xFF 0xFF 0x0F -> int32 -1)
+        byte[] wire = new byte[] { 0x1A, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x0F };
+        PublisherFrame frame = customParser.parse(new ProtobufWireReader(new ByteArrayInputStream(wire)));
+
+        assertThat(frame).isInstanceOf(PublisherFrame.Publish.class);
+        PublisherFrame.Publish pub = (PublisherFrame.Publish) frame;
+        assertThat(pub.rejectCode()).isEqualTo(BrokerErrorCode.INVALID_REQUEST);
+        assertThat(allocateCalled.get()).isFalse();
+    }
+
+    private static class KnownLengthByteArrayInputStream extends ByteArrayInputStream implements io.grpc.KnownLength {
+        KnownLengthByteArrayInputStream(byte[] buf) {
+            super(buf);
+        }
+    }
 }

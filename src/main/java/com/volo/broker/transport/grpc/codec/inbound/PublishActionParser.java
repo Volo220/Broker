@@ -4,9 +4,11 @@ import com.volo.broker.broker.error.BrokerErrorCode;
 import com.volo.broker.buffer.Payload;
 import com.volo.broker.buffer.PayloadAllocator;
 import com.volo.broker.config.GrpcPublisherProperties;
+import io.grpc.KnownLength;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
@@ -42,11 +44,18 @@ public class PublishActionParser {
                     case 2 -> routingKey = reader.readString(reader.readVarint32());
                     case 3 -> {
                         int len = reader.readVarint32();
-                        if (len > properties.maxPayloadBytes()) {
+                        if (len < 0) {
+                            rejectCode = BrokerErrorCode.INVALID_REQUEST;
+                            rejectReason = "payload length must not be negative";
+                        } else if (len > properties.maxPayloadBytes()) {
                             reader.skip(len);
                             rejectCode = BrokerErrorCode.PAYLOAD_TOO_LARGE;
                             rejectReason = "payload size exceeds broker limit";
                         } else if (len > 0) {
+                            if (reader.inputStream() instanceof KnownLength && len > reader.inputStream().available()) {
+                                throw new EOFException("Declared payload length " + len
+                                        + " exceeds available stream bytes " + reader.inputStream().available());
+                            }
                             payload = payloadAllocator.allocateFrom(reader.inputStream(), len);
                         }
                     }

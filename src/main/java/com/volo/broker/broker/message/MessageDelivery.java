@@ -1,18 +1,13 @@
 package com.volo.broker.broker.message;
 
-public final class MessageDelivery {
-    private final long deliveryTag;
-    private final QueuedMessage message;
+import java.util.Objects;
 
-    private MessageDelivery(long deliveryTag, QueuedMessage message) {
-        this.deliveryTag = deliveryTag;
-        this.message = message;
+public record MessageDelivery(long deliveryTag, QueuedMessage message) {
+    public MessageDelivery {
+        Objects.requireNonNull(message, "message must not be null");
     }
 
     public static MessageDelivery of(long deliveryTag, QueuedMessage message) {
         return new MessageDelivery(deliveryTag, message);
     }
-
-    public long deliveryTag() { return deliveryTag; }
-    public QueuedMessage message() { return message; }
 }

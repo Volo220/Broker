@@ -6,6 +6,7 @@ import com.volo.broker.broker.command.CommandBus;
 import com.volo.broker.broker.command.model.AckCommand;
 import com.volo.broker.broker.command.model.NackCommand;
 import com.volo.broker.broker.command.model.SubscribeCommand;
+import com.volo.broker.transport.grpc.codec.outbound.ConsumerFrame;
 import com.volo.broker.transport.grpc.connection.ConsumerConnectionRegistry;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
@@ -26,7 +27,7 @@ class GrpcConsumerServiceTest {
 
     @Test
     void openChannel_shouldRouteSubscribeCommand() {
-        TestStreamObserver<BrokerResponse> responseObserver = new TestStreamObserver<>();
+        TestStreamObserver<ConsumerFrame> responseObserver = new TestStreamObserver<>();
 
         StreamObserver<ConsumerRequest> requestObserver =
                 service.openChannel(responseObserver);
@@ -43,7 +44,7 @@ class GrpcConsumerServiceTest {
 
     @Test
     void openChannel_shouldRouteAckCommand() {
-        TestStreamObserver<BrokerResponse> responseObserver = new TestStreamObserver<>();
+        TestStreamObserver<ConsumerFrame> responseObserver = new TestStreamObserver<>();
 
         StreamObserver<ConsumerRequest> requestObserver =
                 service.openChannel(responseObserver);
@@ -68,7 +69,7 @@ class GrpcConsumerServiceTest {
 
     @Test
     void openChannel_shouldRouteNackCommand() {
-        TestStreamObserver<BrokerResponse> responseObserver = new TestStreamObserver<>();
+        TestStreamObserver<ConsumerFrame> responseObserver = new TestStreamObserver<>();
 
         StreamObserver<ConsumerRequest> requestObserver =
                 service.openChannel(responseObserver);
@@ -94,7 +95,7 @@ class GrpcConsumerServiceTest {
 
     @Test
     void openChannel_shouldRespondWithPongOnPing() {
-        TestStreamObserver<BrokerResponse> responseObserver = new TestStreamObserver<>();
+        TestStreamObserver<ConsumerFrame> responseObserver = new TestStreamObserver<>();
 
         StreamObserver<ConsumerRequest> requestObserver =
                 service.openChannel(responseObserver);
@@ -105,7 +106,9 @@ class GrpcConsumerServiceTest {
                         .build())
                 .build());
 
-        BrokerResponse response = responseObserver.singleValue();
+        ConsumerFrame frame = responseObserver.singleValue();
+        assertThat(frame).isInstanceOf(ConsumerFrame.Proto.class);
+        BrokerResponse response = ((ConsumerFrame.Proto) frame).response();
 
         assertThat(response.hasPong()).isTrue();
         assertThat(response.getPong().getTimestamp()).isGreaterThanOrEqualTo(123L);
@@ -113,7 +116,7 @@ class GrpcConsumerServiceTest {
 
     @Test
     void openChannel_shouldCompleteOnClientCompleted() {
-        TestStreamObserver<BrokerResponse> responseObserver = new TestStreamObserver<>();
+        TestStreamObserver<ConsumerFrame> responseObserver = new TestStreamObserver<>();
 
         StreamObserver<ConsumerRequest> requestObserver =
                 service.openChannel(responseObserver);
