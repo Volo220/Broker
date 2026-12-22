@@ -9,7 +9,7 @@ broker:
         max-header-value-length: 1024
   memory:
     payload:
-      mode: HEAP
+      mode: POOLED_DIRECT
       inline-threshold-bytes: 256
   aol:
     base-dir: target/test-data/aol

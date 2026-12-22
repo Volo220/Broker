@@ -38,6 +38,14 @@ broker:
         max-headers: 64
         max-header-key-length: 128
         max-header-value-length: 1024
+      outbound:
+        large-payload-threshold-bytes: 65536
+        transfer-buffer:
+          buffer-size-bytes: 65536
+          max-buffers: 0 # 0 = auto (max(8, 2 * CPU cores))
+        large-transfer-buffer:
+          buffer-size-bytes: 262144
+          max-buffers: 0 # 0 = auto (max(8, 2 * CPU cores))
 
   consumer:
     keep-alive:
@@ -46,7 +54,7 @@ broker:
 
   memory:
     payload:
-      mode: HEAP
+      mode: POOLED_DIRECT
       inline-threshold-bytes: 256
 
   memory-sampler:

@@ -4,6 +4,7 @@ import com.volo.broker.config.FlowControlProperties;
 import com.volo.broker.diagnostics.memory.MemoryMetricsSnapshot;
 import org.springframework.stereotype.Component;
 
+import java.util.Locale;
 import java.util.Objects;
 
 @Component
@@ -69,17 +70,20 @@ public class MemoryPressureAdvisor {
             FlowControlProperties.Global config
     ) {
         if (liveHeapRatio >= 0.0 && liveHeapRatio >= config.heapPressureThreshold()) {
-            String reason = String.format("JVM_HEAP_PRESSURE: %.1f%% live heap after GC >= threshold %.1f%%",
+            String reason = String.format(Locale.ROOT,
+                    "JVM_HEAP_PRESSURE: %.1f%% live heap after GC >= threshold %.1f%%",
                     liveHeapRatio * 100.0, config.heapPressureThreshold() * 100.0);
             return new PressureState(true, reason);
         }
         if (liveHeapRatio < 0.0 && allocatedHeapRatio >= config.heapPressureThreshold()) {
-            String reason = String.format("JVM_HEAP_PRESSURE: %.1f%% used >= threshold %.1f%%",
+            String reason = String.format(Locale.ROOT,
+                    "JVM_HEAP_PRESSURE: %.1f%% used >= threshold %.1f%%",
                     allocatedHeapRatio * 100.0, config.heapPressureThreshold() * 100.0);
             return new PressureState(true, reason);
         }
         if (freeOsMemoryBytes >= 0 && freeOsMemoryBytes <= config.minFreeOsBytes()) {
-            String reason = String.format("HOST_MEMORY_EXHAUSTION: free OS RAM %d MB <= min threshold %d MB",
+            String reason = String.format(Locale.ROOT,
+                    "HOST_MEMORY_EXHAUSTION: free OS RAM %d MB <= min threshold %d MB",
                     freeOsMemoryBytes / (1024 * 1024), config.minFreeOsMb());
             return new PressureState(true, reason);
         }

@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.Locale;
 import java.util.Objects;
 
 public class CsvMetricsWriter implements Closeable {
@@ -54,6 +55,7 @@ public class CsvMetricsWriter implements Closeable {
         }
 
         String line = String.format(
+                Locale.ROOT,
                 "%s,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%.1f,%d,%d",
                 snapshot.timestamp(),
                 snapshot.uptimeSec(),
