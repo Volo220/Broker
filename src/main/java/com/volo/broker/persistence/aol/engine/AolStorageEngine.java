@@ -19,6 +19,11 @@ public interface AolStorageEngine extends Closeable {
     void registerQueue(String queuePath, AolFile dataFile, AolFile ackedFile, long nextOffset);
 
     /**
+     * Unregisters a queue from the engine.
+     */
+    void unregisterQueue(String queuePath);
+
+    /**
      * Dynamically switches the fsync mode between SEQUENTIAL and PARALLEL.
      */
     void setFsyncMode(FsyncMode mode);

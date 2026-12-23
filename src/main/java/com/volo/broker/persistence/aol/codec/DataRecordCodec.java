@@ -156,7 +156,7 @@ public final class DataRecordCodec {
 
         QueuedMessage message = new QueuedMessage(
                 messageId, Payload.wrap(payload), headers, routingKey,
-                createdAt, redelivered, deliveryAttempts);
+                createdAt, redelivered, deliveryAttempts, queueOffset);
 
         return new DecodedRecord(queueOffset, message);
     }

@@ -80,7 +80,7 @@ class DispatchManagerTest {
     @Test
     void dispatchLoop_shouldDropExpiredMessageBeforeDelivery() {
         queueManager.declare(QueuePath.of("orders.created"), TestQueueSettings.withTtl(1));
-        queueManager.require("orders.created").enqueue(TestMessages.expiredMessage(1));
+        queueManager.require("orders.created").enqueue(TestMessages.expiredMessage(1, 5L));
 
         TestConsumerChannel channel = new TestConsumerChannel();
         subscriptionManager.register("orders.created", channel, 10);
@@ -88,7 +88,7 @@ class DispatchManagerTest {
         dispatchManager.dispatchLoop("orders.created");
 
         assertThat(channel.deliveries()).isEmpty();
-        verify(messageStore).delete(1L);
+        verify(messageStore).delete("orders.created", 5L);
     }
 
     // @Test

@@ -276,6 +276,22 @@ public final class AolMessageLogStorage implements MessageLogStorage {
     }
 
     @Override
+    public synchronized void deleteQueue(String queuePath) throws IOException {
+        validateQueuePath(queuePath);
+        mpscEngine.unregisterQueue(queuePath);
+
+        QueueFiles qf = openFiles.remove(queuePath);
+        if (qf != null) {
+            qf.close();
+        }
+
+        Path queueDir = queueDir(queuePath);
+        Files.deleteIfExists(queueDir.resolve(DATA_FILE_NAME));
+        Files.deleteIfExists(queueDir.resolve(ACKED_FILE_NAME));
+        log.info("Deleted AOL log files for queue '{}'.", queuePath);
+    }
+
+    @Override
     public void close() throws IOException {
         if (!closed.compareAndSet(false, true)) {
             return;

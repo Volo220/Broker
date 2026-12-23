@@ -66,12 +66,12 @@ class BrokerRecoveryIntegrationTest {
             metadataStore.save(paymentsQueuePath, paymentsSettings);
 
             // Persist messages in orders queue
-            messageStore.save(ordersQueuePath, message(101L, "order-1"));
+            QueuedMessage order1 = messageStore.save(ordersQueuePath, message(101L, "order-1"));
             messageStore.save(ordersQueuePath, message(102L, "order-2"));
             messageStore.save(ordersQueuePath, message(103L, "order-3"));
 
             // Acknowledge order-1
-            messageStore.delete(101L);
+            messageStore.delete(ordersQueuePath, order1.getQueueOffset());
 
             // Persist messages in payments queue
             messageStore.save(paymentsQueuePath, message(201L, "pay-1"));
@@ -129,6 +129,55 @@ class BrokerRecoveryIntegrationTest {
 
             // Verify message ID generator continues after max ID
             assertThat(idGenerator.nextId()).isEqualTo(202L);
+        }
+    }
+
+    @Test
+    @DisplayName("Acknowledging recovered messages persists ACK across subsequent restart")
+    void recover_thenAckRecoveredMessage_persistsAckAcrossSecondRestart() throws IOException {
+        String queuePath = "orders.recovery.ack";
+        QueueSettings settings = QueueSettings.defaults();
+
+        // 1. Initial run: publish two messages
+        try (MessageLogStorage logStorage = new AolMessageLogStorage(tempDir, false)) {
+            QueueMetadataStore metadataStore = new FileQueueMetadataStore(tempDir);
+            MessageStore messageStore = new AolMessageStore(logStorage, metadataStore);
+            metadataStore.save(queuePath, settings);
+
+            messageStore.save(queuePath, message(1L, "first"));
+            messageStore.save(queuePath, message(2L, "second"));
+        }
+
+        // 2. First restart: recover, then ACK the first recovered message using its recovered queueOffset
+        try (MessageLogStorage logStorage = new AolMessageLogStorage(tempDir, false)) {
+            QueueMetadataStore metadataStore = new FileQueueMetadataStore(tempDir);
+            MessageStore messageStore = new AolMessageStore(logStorage, metadataStore);
+            QueueManager queueManager = new InMemoryQueueManager();
+            MessageIdGenerator idGenerator = new GlobalLongMessageIdGenerator();
+
+            new BrokerRecoveryService(metadataStore, messageStore, queueManager, idGenerator).run(null);
+
+            BrokerQueue queue = queueManager.require(queuePath);
+            QueuedMessage first = queue.poll().message().orElseThrow();
+            assertThat(first.getMessageId()).isEqualTo(1L);
+            assertThat(first.hasQueueOffset()).isTrue();
+
+            messageStore.delete(queuePath, first.getQueueOffset());
+        }
+
+        // 3. Second restart: only message 2 should remain
+        try (MessageLogStorage logStorage = new AolMessageLogStorage(tempDir, false)) {
+            QueueMetadataStore metadataStore = new FileQueueMetadataStore(tempDir);
+            MessageStore messageStore = new AolMessageStore(logStorage, metadataStore);
+            QueueManager queueManager = new InMemoryQueueManager();
+            MessageIdGenerator idGenerator = new GlobalLongMessageIdGenerator();
+
+            new BrokerRecoveryService(metadataStore, messageStore, queueManager, idGenerator).run(null);
+
+            BrokerQueue queue = queueManager.require(queuePath);
+            QueuedMessage remaining = queue.poll().message().orElseThrow();
+            assertThat(remaining.getMessageId()).isEqualTo(2L);
+            assertThat(queue.poll().message()).isEmpty();
         }
     }
 

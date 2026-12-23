@@ -43,12 +43,12 @@ class ConsumerAcknowledgementServiceTest {
         Subscription subscription = subscriptionManager.findByConsumerTag(channel.consumerTag())
                 .orElseThrow();
 
-        subscription.track(1L, TestMessages.message(100));
+        subscription.track(1L, TestMessages.persistedMessage(100, 10L));
 
         service.ack(new AckCommand(channel.consumerTag(), 1L, 100L));
 
         assertThat(subscription.getInFlightTracker().size()).isZero();
-        verify(messageStore).delete(100L);
+        verify(messageStore).delete("orders.created", 10L);
         verify(dispatchScheduler).signal("orders.created");
     }
 
@@ -80,7 +80,7 @@ class ConsumerAcknowledgementServiceTest {
         service.nack(new NackCommand(channel.consumerTag(), 1L, 100L, true));
 
         assertThat(queueManager.require("orders.created").size()).isEqualTo(1);
-        verify(messageStore, never()).delete(anyLong());
+        verify(messageStore, never()).delete(anyString(), anyLong());
         verify(dispatchScheduler).signal("orders.created");
     }
 
@@ -94,12 +94,12 @@ class ConsumerAcknowledgementServiceTest {
         Subscription subscription = subscriptionManager.findByConsumerTag(channel.consumerTag())
                 .orElseThrow();
 
-        subscription.track(1L, TestMessages.message(100));
+        subscription.track(1L, TestMessages.persistedMessage(100, 11L));
 
         service.nack(new NackCommand(channel.consumerTag(), 1L, 100L, false));
 
         assertThat(queueManager.require("orders.created").size()).isZero();
-        verify(messageStore).delete(100L);
+        verify(messageStore).delete("orders.created", 11L);
         verify(dispatchScheduler).signal("orders.created");
     }
 }

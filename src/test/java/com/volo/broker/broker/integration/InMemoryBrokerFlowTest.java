@@ -34,6 +34,8 @@ class InMemoryBrokerFlowTest {
         QueueManager queueManager = new InMemoryQueueManager();
         SubscriptionManager subscriptionManager = new DefaultSubscriptionManager();
         MessageStore messageStore = mock(MessageStore.class);
+        when(messageStore.save(eq("orders.created"), any()))
+                .thenAnswer(inv -> ((com.volo.broker.broker.message.QueuedMessage) inv.getArgument(1)).withQueueOffset(9L));
         QueueDispatchScheduler scheduler = mock(QueueDispatchScheduler.class);
 
         PublishService publishService = new PublishService(
@@ -86,7 +88,7 @@ class InMemoryBrokerFlowTest {
         ));
 
         verify(messageStore).save(eq("orders.created"), any());
-        verify(messageStore).delete(messageId);
+        verify(messageStore).delete("orders.created", 9L);
     }
 
     @Test
@@ -94,6 +96,8 @@ class InMemoryBrokerFlowTest {
         QueueManager queueManager = new InMemoryQueueManager();
         SubscriptionManager subscriptionManager = new DefaultSubscriptionManager();
         MessageStore messageStore = mock(MessageStore.class);
+        when(messageStore.save(eq("orders.created"), any()))
+                .thenAnswer(inv -> ((com.volo.broker.broker.message.QueuedMessage) inv.getArgument(1)).withQueueOffset(9L));
         QueueDispatchScheduler scheduler = mock(QueueDispatchScheduler.class);
 
         PublishService publishService = new PublishService(

@@ -105,6 +105,12 @@ public final class AolMpscEngine implements AolStorageEngine {
         queues.put(queuePath, new QueueState(dataFile, ackedFile, nextOffset));
     }
 
+    @Override
+    public void unregisterQueue(String queuePath) {
+        Objects.requireNonNull(queuePath, "queuePath");
+        queues.remove(queuePath);
+    }
+
     public QueueState getQueueState(String queuePath) {
         return queues.get(queuePath);
     }

@@ -9,7 +9,7 @@ public interface MessageStore {
 
     QueuedMessage save(String queuePath, QueuedMessage message);
 
-    void delete(long messageId);
+    void delete(String queuePath, long queueOffset);
 
     void deleteByQueuePath(String queuePath);
     

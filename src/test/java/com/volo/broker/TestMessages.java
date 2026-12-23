@@ -21,7 +21,24 @@ public final class TestMessages {
         );
     }
 
+    public static QueuedMessage persistedMessage(long id, long queueOffset) {
+        return new QueuedMessage(
+                id,
+                ("payload-" + id).getBytes(StandardCharsets.UTF_8),
+                Map.of(),
+                "orders.created",
+                System.currentTimeMillis(),
+                false,
+                0,
+                queueOffset
+        );
+    }
+
     public static QueuedMessage expiredMessage(long id) {
+        return expiredMessage(id, QueuedMessage.UNASSIGNED_QUEUE_OFFSET);
+    }
+
+    public static QueuedMessage expiredMessage(long id, long queueOffset) {
         return new QueuedMessage(
                 id,
                 ("payload-" + id).getBytes(StandardCharsets.UTF_8),
@@ -29,7 +46,8 @@ public final class TestMessages {
                 "orders.created",
                 System.currentTimeMillis() - 60_000,
                 false,
-                0
+                0,
+                queueOffset
         );
     }
 }

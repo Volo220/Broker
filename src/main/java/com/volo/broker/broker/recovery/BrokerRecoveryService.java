@@ -54,7 +54,7 @@ public class BrokerRecoveryService implements ApplicationRunner {
             queueManager.find(messageDto.queuePath())
                     .ifPresentOrElse(
                             queue -> queue.enqueue(messageDto.message().asRedelivered()),
-                            () -> messageStore.delete(messageDto.message().getMessageId())
+                            () -> messageStore.delete(messageDto.queuePath(), messageDto.message().getQueueOffset())
                     );
         }
     }

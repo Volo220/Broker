@@ -38,6 +38,7 @@ class DataRecordCodecTest {
             DecodedRecord result = codec.decode(codec.encode(original, 42L));
 
             assertThat(result.queueOffset()).isEqualTo(42L);
+            assertThat(result.message().getQueueOffset()).isEqualTo(42L);
             assertMessageEquals(original, result.message());
         }
 

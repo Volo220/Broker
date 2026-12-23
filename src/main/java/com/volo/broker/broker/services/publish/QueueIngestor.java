@@ -43,17 +43,21 @@ public class QueueIngestor {
     }
 
     public void ingest(BrokerQueue queue, QueuedMessage message) {
+        QueuedMessage toEnqueue = message;
         if (queue.settings().persistenceMode() == PersistenceMode.PERSISTENT) {
-            messageStore.save(queue.queuePath(), message);
+            QueuedMessage persisted = messageStore.save(queue.queuePath(), message);
+            if (persisted != null) {
+                toEnqueue = persisted;
+            }
         }
 
-        EnqueueResult enqueueResult = queue.enqueue(message);
+        EnqueueResult enqueueResult = queue.enqueue(toEnqueue);
         for (QueuedMessage dropped : enqueueResult.droppedMessages()) {
             lifecycleService.complete(queue, dropped);
             recordBytesRemoved(dropped.sizeBytes());
         }
 
-        recordBytesAdded(message.sizeBytes());
+        recordBytesAdded(toEnqueue.sizeBytes());
     }
 
     private void recordBytesRemoved(int bytes) {

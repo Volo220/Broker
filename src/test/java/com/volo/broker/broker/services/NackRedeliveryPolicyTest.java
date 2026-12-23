@@ -55,7 +55,8 @@ class NackRedeliveryPolicyTest {
                 "orders.created",
                 System.currentTimeMillis(),
                 true,
-                5
+                5,
+                21L
         );
 
         subscription.track(1L, message);
@@ -70,7 +71,7 @@ class NackRedeliveryPolicyTest {
         assertThat(queueManager.require("orders.created").size())
                 .isZero();
 
-        verify(messageStore).delete(100L);
+        verify(messageStore).delete("orders.created", 21L);
         verify(dispatchScheduler).signal("orders.created");
     }
 
@@ -105,7 +106,7 @@ class NackRedeliveryPolicyTest {
         assertThat(redelivered.isRedelivered()).isTrue();
         assertThat(redelivered.getDeliveryAttempt()).isEqualTo(1);
 
-        verify(messageStore, never()).delete(anyLong());
+        verify(messageStore, never()).delete(anyString(), anyLong());
         verify(dispatchScheduler).signal("orders.created");
     }
 }

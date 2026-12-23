@@ -38,5 +38,13 @@ public interface MessageLogStorage extends Closeable {
      * @throws IOException if a physical I/O error occurs
      */
     RecoveryResult recover(String queuePath) throws IOException;
+
+    /**
+     * Closes open resources, unregisters the queue from the engine, and removes its log files.
+     *
+     * @param queuePath logical queue path
+     * @throws IOException if a physical I/O error occurs
+     */
+    void deleteQueue(String queuePath) throws IOException;
 }
 

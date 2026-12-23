@@ -18,8 +18,11 @@ public class MessageLifecycleService {
 
     public void complete(BrokerQueue queue, QueuedMessage message) {
         try {
-            if (queue != null && queue.settings().persistenceMode() == PersistenceMode.PERSISTENT) {
-                messageStore.delete(message.getMessageId());
+            if (queue != null
+                    && queue.settings().persistenceMode() == PersistenceMode.PERSISTENT
+                    && message != null
+                    && message.hasQueueOffset()) {
+                messageStore.delete(queue.queuePath(), message.getQueueOffset());
             }
         } finally {
             if (message != null) {

@@ -25,9 +25,21 @@ class MessageLifecycleServiceTest {
                 TestQueueSettings.reliable()
         );
 
+        service.complete(queue, TestMessages.persistedMessage(100, 7L));
+
+        verify(messageStore).delete("orders.created", 7L);
+    }
+
+    @Test
+    void complete_shouldSkipDeleteWhenQueueOffsetUnassigned() {
+        BrokerQueue queue = BrokerQueue.create(
+                QueuePath.of("orders.created"),
+                TestQueueSettings.reliable()
+        );
+
         service.complete(queue, TestMessages.message(100));
 
-        verify(messageStore).delete(100L);
+        verifyNoInteractions(messageStore);
     }
 
     @Test
@@ -37,7 +49,7 @@ class MessageLifecycleServiceTest {
                 TestQueueSettings.memoryOnlyNoConsumerAck()
         );
 
-        service.complete(queue, TestMessages.message(100));
+        service.complete(queue, TestMessages.persistedMessage(100, 7L));
 
         verifyNoInteractions(messageStore);
     }
@@ -57,10 +69,11 @@ class MessageLifecycleServiceTest {
                 "orders.created",
                 System.currentTimeMillis(),
                 false,
-                0
+                0,
+                3L
         );
 
-        doThrow(new RuntimeException("disk error")).when(messageStore).delete(1L);
+        doThrow(new RuntimeException("disk error")).when(messageStore).delete("orders.created", 3L);
 
         try {
             service.complete(queue, message);

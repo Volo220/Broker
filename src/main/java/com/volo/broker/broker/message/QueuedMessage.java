@@ -9,6 +9,8 @@ import lombok.Getter;
 @Getter
 public final class QueuedMessage {
 
+    public static final long UNASSIGNED_QUEUE_OFFSET = -1L;
+
     private final long messageId;
     private final Payload payload;
     private final Map<String, String> headers;
@@ -16,6 +18,7 @@ public final class QueuedMessage {
     private final long createdAt;
     private final boolean redelivered;
     private final int deliveryAttempt;
+    private final long queueOffset;
     private final int sizeBytes;
 
     public QueuedMessage(
@@ -27,6 +30,19 @@ public final class QueuedMessage {
             boolean redelivered,
             int deliveryAttempt
     ) {
+        this(messageId, payload, headers, routingKey, createdAt, redelivered, deliveryAttempt, UNASSIGNED_QUEUE_OFFSET);
+    }
+
+    public QueuedMessage(
+            long messageId,
+            Payload payload,
+            Map<String, String> headers,
+            String routingKey,
+            long createdAt,
+            boolean redelivered,
+            int deliveryAttempt,
+            long queueOffset
+    ) {
         this.messageId = messageId;
         this.payload = payload == null ? Payload.empty() : payload;
         this.headers = normalizeHeaders(headers);
@@ -34,6 +50,7 @@ public final class QueuedMessage {
         this.createdAt = createdAt;
         this.redelivered = redelivered;
         this.deliveryAttempt = Math.max(0, deliveryAttempt);
+        this.queueOffset = queueOffset < 0 ? UNASSIGNED_QUEUE_OFFSET : queueOffset;
         this.sizeBytes = computeSizeBytes(this.payload, this.headers);
     }
 
@@ -46,6 +63,19 @@ public final class QueuedMessage {
             boolean redelivered,
             int deliveryAttempt
     ) {
+        this(messageId, payload, headers, routingKey, createdAt, redelivered, deliveryAttempt, UNASSIGNED_QUEUE_OFFSET);
+    }
+
+    public QueuedMessage(
+            long messageId,
+            byte[] payload,
+            Map<String, String> headers,
+            String routingKey,
+            long createdAt,
+            boolean redelivered,
+            int deliveryAttempt,
+            long queueOffset
+    ) {
         this(
                 messageId,
                 payload == null || payload.length == 0 ? Payload.empty() : Payload.of(payload),
@@ -53,7 +83,28 @@ public final class QueuedMessage {
                 routingKey,
                 createdAt,
                 redelivered,
-                deliveryAttempt
+                deliveryAttempt,
+                queueOffset
+        );
+    }
+
+    public boolean hasQueueOffset() {
+        return queueOffset >= 0;
+    }
+
+    public QueuedMessage withQueueOffset(long queueOffset) {
+        if (queueOffset < 0) {
+            throw new IllegalArgumentException("queueOffset must be >= 0, got: " + queueOffset);
+        }
+        return new QueuedMessage(
+                messageId,
+                payload,
+                headers,
+                routingKey,
+                createdAt,
+                redelivered,
+                deliveryAttempt,
+                queueOffset
         );
     }
 
@@ -65,7 +116,8 @@ public final class QueuedMessage {
                 routingKey,
                 createdAt,
                 true,
-                deliveryAttempt + 1
+                deliveryAttempt + 1,
+                queueOffset
         );
     }
 

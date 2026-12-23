@@ -31,14 +31,18 @@ class QueueIngestorTest {
     );
 
     @Test
-    void ingest_persistentQueue_shouldSaveToStoreAndRecordMemory() {
+    void ingest_persistentQueue_shouldSaveToStoreEnqueueWithOffsetAndRecordMemory() {
         BrokerQueue queue = BrokerQueue.create(QueuePath.of("orders.q"), TestQueueSettings.reliable());
         QueuedMessage message = TestMessages.message(1);
+        QueuedMessage persisted = message.withQueueOffset(12L);
+        when(messageStore.save("orders.q", message)).thenReturn(persisted);
 
         ingestor.ingest(queue, message);
 
         verify(messageStore).save(eq("orders.q"), eq(message));
         verify(memoryGuard).recordBytesAdded(message.sizeBytes());
+        QueuedMessage enqueued = queue.poll().message().orElseThrow();
+        org.assertj.core.api.Assertions.assertThat(enqueued.getQueueOffset()).isEqualTo(12L);
     }
 
     @Test

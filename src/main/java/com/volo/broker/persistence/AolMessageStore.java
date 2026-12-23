@@ -5,9 +5,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 import com.volo.broker.broker.message.QueuedMessage;
@@ -16,13 +14,13 @@ import com.volo.broker.persistence.aol.api.WriteResult;
 import com.volo.broker.persistence.dto.StoredMessageDto;
 
 /**
- * Serves as an adapter between the broker persistence layer and the append-only log system for message storage.
+ * Adapter between the broker persistence layer and the append-only log system.
+ * Relies on {@code queueOffset} carried on {@link QueuedMessage} instead of an in-memory global index map.
  */
 public class AolMessageStore implements MessageStore, Closeable {
 
     private final MessageLogStorage messageLogStorage;
     private final QueueMetadataStore queueMetadataStore;
-    private final Map<Long, RouteKey> idToRouteKey = new ConcurrentHashMap<>();
     private final AtomicLong maxMessageId = new AtomicLong(0L);
 
     public AolMessageStore(MessageLogStorage messageLogStorage, QueueMetadataStore queueMetadataStore) {
@@ -36,21 +34,21 @@ public class AolMessageStore implements MessageStore, Closeable {
             WriteResult result = messageLogStorage.append(queuePath, message);
 
             long msgId = message.getMessageId();
-            idToRouteKey.put(msgId, new RouteKey(queuePath, result.queueOffset()));
             maxMessageId.updateAndGet(curr -> Math.max(curr, msgId));
-            return message;
+            return message.withQueueOffset(result.queueOffset());
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to persist message to AOL", e);
         }
     }
 
     @Override
-    public void delete(long messageId) {
-        RouteKey routeKey = idToRouteKey.remove(messageId);
-        if (routeKey == null) return;
+    public void delete(String queuePath, long queueOffset) {
+        if (queuePath == null || queuePath.isBlank() || queueOffset < 0) {
+            return;
+        }
 
         try {
-            messageLogStorage.acknowledge(routeKey.queuePath, routeKey.queueOffset);
+            messageLogStorage.acknowledge(queuePath, queueOffset);
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to acknowledge message in AOL", e);
         }
@@ -58,17 +56,14 @@ public class AolMessageStore implements MessageStore, Closeable {
 
     @Override
     public void deleteByQueuePath(String queuePath) {
-        var routeKeys = idToRouteKey.entrySet().stream()
-                .filter(entry -> entry.getValue().queuePath.equals(queuePath))
-                .map(Map.Entry::getValue)
-                .toList();
+        if (queuePath == null || queuePath.isBlank()) {
+            return;
+        }
 
-        for (var routeKey : routeKeys) {
-            try {
-                messageLogStorage.acknowledge(routeKey.queuePath, routeKey.queueOffset);
-            } catch (IOException e) {
-                throw new UncheckedIOException("Failed to acknowledge message in AOL", e);
-            }
+        try {
+            messageLogStorage.deleteQueue(queuePath);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to delete queue from AOL: " + queuePath, e);
         }
     }
 
@@ -96,17 +91,11 @@ public class AolMessageStore implements MessageStore, Closeable {
 
     @Override
     public long findMaxMessageId() {
-        long inFlightMax = idToRouteKey.keySet().stream()
-                .mapToLong(Long::longValue)
-                .max()
-                .orElse(0L);
-        return Math.max(inFlightMax, maxMessageId.get());
+        return maxMessageId.get();
     }
 
     @Override
     public void close() throws IOException {
         messageLogStorage.close();
     }
-
-    private record RouteKey(String queuePath, long queueOffset) {}
 }

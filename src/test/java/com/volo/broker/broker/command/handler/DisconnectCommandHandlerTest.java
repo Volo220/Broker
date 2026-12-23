@@ -68,7 +68,7 @@ class DisconnectCommandHandlerTest {
         assertThat(second.isRedelivered()).isTrue();
 
         verify(dispatchScheduler).signal("orders.created");
-        verify(messageStore, never()).delete(anyLong());
+        verify(messageStore, never()).delete(anyString(), anyLong());
     }
 
     @Test
@@ -84,16 +84,16 @@ class DisconnectCommandHandlerTest {
         Subscription subscription = subscriptionManager.findByConsumerTag(channel.consumerTag())
                 .orElseThrow();
 
-        subscription.track(1L, TestMessages.message(100));
-        subscription.track(2L, TestMessages.message(200));
+        subscription.track(1L, TestMessages.persistedMessage(100, 1L));
+        subscription.track(2L, TestMessages.persistedMessage(200, 2L));
 
         handler.handle(new DisconnectCommand(channel.consumerTag()));
 
         assertThat(queueManager.require("orders.created").size())
                 .isZero();
 
-        verify(messageStore).delete(100L);
-        verify(messageStore).delete(200L);
+        verify(messageStore).delete("orders.created", 1L);
+        verify(messageStore).delete("orders.created", 2L);
         verify(dispatchScheduler).signal("orders.created");
     }
 
