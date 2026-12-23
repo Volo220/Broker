@@ -24,6 +24,7 @@ class MemoryPressureAdvisorTest {
                 0.40,
                 0.75,
                 0.80,
+                0.75,
                 256L,
                 500L
         );
@@ -65,6 +66,7 @@ class MemoryPressureAdvisorTest {
                 0.40,
                 0.75,
                 0.80,
+                0.75,
                 256L,
                 500L
         );
@@ -105,6 +107,7 @@ class MemoryPressureAdvisorTest {
                 0.40,
                 0.75,
                 0.80, // 80% threshold
+                0.75,
                 256L,
                 500L
         );
@@ -141,6 +144,7 @@ class MemoryPressureAdvisorTest {
                 0.40,
                 0.75,
                 0.80, // 80% threshold
+                0.75,
                 256L,
                 500L
         );
@@ -178,6 +182,7 @@ class MemoryPressureAdvisorTest {
                 0.40,
                 0.75,
                 0.80, // 80% threshold
+                0.75,
                 256L,
                 500L
         );
@@ -214,6 +219,7 @@ class MemoryPressureAdvisorTest {
                 0.40,
                 0.75,
                 0.80,
+                0.75,
                 256L, // min 256 MB free OS
                 500L
         );
@@ -242,5 +248,83 @@ class MemoryPressureAdvisorTest {
 
         assertThat(assessment.underMemoryPressure()).isTrue();
         assertThat(assessment.pressureReason()).contains("HOST_MEMORY_EXHAUSTION: free OS RAM 100 MB <= min threshold 256 MB");
+    }
+
+    @Test
+    void assess_directMemoryPressureExceeded_flagsUnderPressure() {
+        FlowControlProperties.Global config = new FlowControlProperties.Global(
+                0.40, 0.75, 0.80, 0.75, 256L, 500L
+        );
+        long mb = 1024 * 1024L;
+        MemoryMetricsSnapshot snapshot = new MemoryMetricsSnapshot(
+                Instant.now(), 100L,
+                200 * mb, 400 * mb, 1000 * mb,
+                100 * mb, 80 * mb,
+                10 * mb, 20 * mb,
+                2L, 20L, 0L, 1, 5,
+                2000 * mb, 4000 * mb,
+                800 * mb, 100L, 1000 * mb // 80% direct >= 75%
+        );
+
+        MemoryAssessment assessment = advisor.assess(snapshot, config);
+
+        assertThat(assessment.directUsageRatio()).isEqualTo(0.80);
+        assertThat(assessment.underMemoryPressure()).isTrue();
+        assertThat(assessment.pressureReason()).contains("DIRECT_MEMORY_PRESSURE: 80.0% used >= threshold 75.0% (800 MB / 1000 MB)");
+    }
+
+    @Test
+    void assess_directMemoryAtExactThreshold_flagsUnderPressure() {
+        FlowControlProperties.Global config = new FlowControlProperties.Global(
+                0.40, 0.75, 0.80, 0.75, 256L, 500L
+        );
+        long mb = 1024 * 1024L;
+        MemoryMetricsSnapshot snapshot = new MemoryMetricsSnapshot(
+                Instant.now(), 100L,
+                200 * mb, 400 * mb, 1000 * mb,
+                100 * mb, 80 * mb,
+                10 * mb, 20 * mb,
+                2L, 20L, 0L, 1, 5,
+                2000 * mb, 4000 * mb,
+                750 * mb, 50L, 1000 * mb // 75.0% == 75.0%
+        );
+
+        MemoryAssessment assessment = advisor.assess(snapshot, config);
+
+        assertThat(assessment.underMemoryPressure()).isTrue();
+        assertThat(assessment.pressureReason()).contains("DIRECT_MEMORY_PRESSURE");
+    }
+
+    @Test
+    void assess_directMemoryBelowThresholdOrUnavailable_doesNotFlagPressure() {
+        FlowControlProperties.Global config = new FlowControlProperties.Global(
+                0.40, 0.75, 0.80, 0.75, 256L, 500L
+        );
+        long mb = 1024 * 1024L;
+        MemoryMetricsSnapshot belowThreshold = new MemoryMetricsSnapshot(
+                Instant.now(), 100L,
+                200 * mb, 400 * mb, 1000 * mb,
+                100 * mb, 80 * mb,
+                10 * mb, 20 * mb,
+                2L, 20L, 0L, 1, 5,
+                2000 * mb, 4000 * mb,
+                749 * mb, 50L, 1000 * mb
+        );
+        MemoryAssessment belowAssessment = advisor.assess(belowThreshold, config);
+        assertThat(belowAssessment.underMemoryPressure()).isFalse();
+        assertThat(belowAssessment.directUsageRatio()).isEqualTo(0.749);
+
+        MemoryMetricsSnapshot unavailable = new MemoryMetricsSnapshot(
+                Instant.now(), 100L,
+                200 * mb, 400 * mb, 1000 * mb,
+                100 * mb, 80 * mb,
+                10 * mb, 20 * mb,
+                2L, 20L, 0L, 1, 5,
+                2000 * mb, 4000 * mb,
+                -1L, -1L, 0L
+        );
+        MemoryAssessment unavailableAssessment = advisor.assess(unavailable, config);
+        assertThat(unavailableAssessment.underMemoryPressure()).isFalse();
+        assertThat(unavailableAssessment.directUsageRatio()).isZero();
     }
 }

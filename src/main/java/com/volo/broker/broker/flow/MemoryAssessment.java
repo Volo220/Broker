@@ -2,6 +2,7 @@ package com.volo.broker.broker.flow;
 
 public record MemoryAssessment(
         double heapUsageRatio,
+        double directUsageRatio,
         long freeOsMemoryBytes,
         double freeOsMemoryRatio,
         long effectiveDynamicHighBytes,

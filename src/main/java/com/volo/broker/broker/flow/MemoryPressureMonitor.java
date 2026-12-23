@@ -52,10 +52,11 @@ public class MemoryPressureMonitor implements AutoCloseable {
             });
             this.running = true;
             this.scheduler.scheduleWithFixedDelay(this::checkPressure, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
-            log.info("MemoryPressureMonitor started (checkIntervalMs={}, minFreeOsMb={}, heapThreshold={}%)",
+            log.info("MemoryPressureMonitor started (checkIntervalMs={}, minFreeOsMb={}, heapThreshold={}%, directThreshold={}%)",
                     intervalMs,
                     properties.global().minFreeOsMb(),
-                    properties.global().heapPressureThreshold() * 100.0);
+                    properties.global().heapPressureThreshold() * 100.0,
+                    properties.global().directPressureThreshold() * 100.0);
         } else {
             this.scheduler = null;
             this.running = false;

@@ -107,12 +107,15 @@ public class MemorySamplerService implements AutoCloseable {
                 ? snapshot.oldGenAfterGcMb()
                 : snapshot.oldGenUsedMb();
 
-        log.info("[MEM] Heap: {}/{} MB (Max: {} MB) | OldGen Live: {} MB | Direct: {} MB | GC: {} ({} ms) | Backlog: {} MB | Queues: {} | Threads: {}",
+        log.info("[MEM] Heap: {}/{} MB (Max: {} MB) | OldGen Live: {} MB | Direct: {} MB | PayloadDirect: {}/{} MB (bufs: {}) | GC: {} ({} ms) | Backlog: {} MB | Queues: {} | Threads: {}",
                 snapshot.heapUsedMb(),
                 snapshot.heapCommittedMb(),
                 snapshot.heapMaxMb(),
                 liveMb >= 0 ? liveMb : 0.0,
                 snapshot.directMemoryUsedMb() >= 0 ? snapshot.directMemoryUsedMb() : 0.0,
+                snapshot.payloadDirectUsedMb() >= 0 ? snapshot.payloadDirectUsedMb() : 0.0,
+                snapshot.maxDirectMemoryMb() >= 0 ? snapshot.maxDirectMemoryMb() : 0.0,
+                snapshot.payloadLiveBuffers() >= 0 ? snapshot.payloadLiveBuffers() : 0,
                 snapshot.gcCount() >= 0 ? snapshot.gcCount() : 0,
                 snapshot.gcTimeMs() >= 0 ? snapshot.gcTimeMs() : 0,
                 snapshot.brokerReadyMb() >= 0 ? snapshot.brokerReadyMb() : 0.0,

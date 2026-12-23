@@ -16,11 +16,12 @@ public class MemoryPressureAdvisor {
         Objects.requireNonNull(snapshot, "snapshot must not be null");
         FlowControlProperties.Global cfg = config != null
                 ? config
-                : new FlowControlProperties.Global(0.40, 0.75, 0.80, 256L, 500L);
+                : new FlowControlProperties.Global(0.40, 0.75, 0.80, 0.75, 256L, 500L);
 
         double allocatedHeapRatio = calculateHeapUsageRatio(snapshot);
         double liveHeapRatio = calculateLiveHeapUsageRatio(snapshot);
         double effectiveHeapRatio = liveHeapRatio >= 0.0 ? liveHeapRatio : allocatedHeapRatio;
+        double directUsageRatio = calculateDirectUsageRatio(snapshot);
 
         long freeOsMemoryBytes = snapshot.osFreeMemoryBytes();
         double freeOsMemoryRatio = calculateFreeOsMemoryRatio(snapshot);
@@ -29,10 +30,13 @@ public class MemoryPressureAdvisor {
         long effectiveHighBytes = calculateDynamicHighBytes(ceilingBytes, cfg);
         long effectiveLowBytes = calculateDynamicLowBytes(effectiveHighBytes, cfg);
 
-        PressureState pressure = evaluatePressure(liveHeapRatio, allocatedHeapRatio, freeOsMemoryBytes, cfg);
+        PressureState pressure = evaluatePressure(
+                liveHeapRatio, allocatedHeapRatio, directUsageRatio, snapshot, cfg
+        );
 
         return new MemoryAssessment(
                 effectiveHeapRatio,
+                directUsageRatio,
                 freeOsMemoryBytes,
                 freeOsMemoryRatio,
                 effectiveHighBytes,
@@ -66,7 +70,8 @@ public class MemoryPressureAdvisor {
     private static PressureState evaluatePressure(
             double liveHeapRatio,
             double allocatedHeapRatio,
-            long freeOsMemoryBytes,
+            double directUsageRatio,
+            MemoryMetricsSnapshot snapshot,
             FlowControlProperties.Global config
     ) {
         if (liveHeapRatio >= 0.0 && liveHeapRatio >= config.heapPressureThreshold()) {
@@ -81,6 +86,15 @@ public class MemoryPressureAdvisor {
                     allocatedHeapRatio * 100.0, config.heapPressureThreshold() * 100.0);
             return new PressureState(true, reason);
         }
+        if (directUsageRatio >= config.directPressureThreshold()) {
+            String reason = String.format(Locale.ROOT,
+                    "DIRECT_MEMORY_PRESSURE: %.1f%% used >= threshold %.1f%% (%d MB / %d MB)",
+                    directUsageRatio * 100.0, config.directPressureThreshold() * 100.0,
+                    snapshot.payloadDirectUsedBytes() / (1024 * 1024),
+                    snapshot.maxDirectMemoryBytes() / (1024 * 1024));
+            return new PressureState(true, reason);
+        }
+        long freeOsMemoryBytes = snapshot.osFreeMemoryBytes();
         if (freeOsMemoryBytes >= 0 && freeOsMemoryBytes <= config.minFreeOsBytes()) {
             String reason = String.format(Locale.ROOT,
                     "HOST_MEMORY_EXHAUSTION: free OS RAM %d MB <= min threshold %d MB",
@@ -88,6 +102,13 @@ public class MemoryPressureAdvisor {
             return new PressureState(true, reason);
         }
         return new PressureState(false, "");
+    }
+
+    private static double calculateDirectUsageRatio(MemoryMetricsSnapshot snapshot) {
+        if (snapshot.maxDirectMemoryBytes() > 0 && snapshot.payloadDirectUsedBytes() >= 0) {
+            return (double) snapshot.payloadDirectUsedBytes() / snapshot.maxDirectMemoryBytes();
+        }
+        return 0.0;
     }
 
     private static double calculateHeapUsageRatio(MemoryMetricsSnapshot snapshot) {

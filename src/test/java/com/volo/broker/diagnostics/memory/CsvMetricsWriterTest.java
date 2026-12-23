@@ -35,7 +35,12 @@ class CsvMetricsWriterTest {
                     120L,
                     10 * 1024 * 1024L,
                     3,
-                    42
+                    42,
+                    -1L,
+                    -1L,
+                    128 * 1024 * 1024L,
+                    64L,
+                    1024 * 1024 * 1024L
             );
 
             writer.writeSnapshot(snapshot);
@@ -45,7 +50,7 @@ class CsvMetricsWriterTest {
         List<String> lines = Files.readAllLines(csvPath);
         assertThat(lines).hasSize(2);
         assertThat(lines.get(0)).isEqualTo(CsvMetricsWriter.CSV_HEADER);
-        assertThat(lines.get(1)).contains("2026-11-03T20:00:00Z,10,500.0,1000.0,2000.0,200.0,150.0,32.0,64.0,5,120,10.0,3,42");
+        assertThat(lines.get(1)).contains("2026-11-03T20:00:00Z,10,500.0,1000.0,2000.0,200.0,150.0,32.0,64.0,5,120,10.0,3,42,128.0,64,1024.0");
     }
 
     @Test

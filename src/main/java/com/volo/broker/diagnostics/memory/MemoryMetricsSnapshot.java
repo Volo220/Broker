@@ -18,7 +18,10 @@ public record MemoryMetricsSnapshot(
         int totalQueues,
         int liveThreads,
         long osFreeMemoryBytes,
-        long osTotalMemoryBytes
+        long osTotalMemoryBytes,
+        long payloadDirectUsedBytes,
+        long payloadLiveBuffers,
+        long maxDirectMemoryBytes
 ) {
     public MemoryMetricsSnapshot(
             Instant timestamp,
@@ -37,22 +40,36 @@ public record MemoryMetricsSnapshot(
             int liveThreads
     ) {
         this(
-                timestamp,
-                uptimeSec,
-                heapUsedBytes,
-                heapCommittedBytes,
-                heapMaxBytes,
-                oldGenUsedBytes,
-                oldGenAfterGcBytes,
-                directMemoryUsedBytes,
-                directMemoryCapacityBytes,
-                gcCount,
-                gcTimeMs,
-                brokerReadyBytes,
-                totalQueues,
-                liveThreads,
-                -1L,
-                -1L
+                timestamp, uptimeSec, heapUsedBytes, heapCommittedBytes, heapMaxBytes,
+                oldGenUsedBytes, oldGenAfterGcBytes, directMemoryUsedBytes, directMemoryCapacityBytes,
+                gcCount, gcTimeMs, brokerReadyBytes, totalQueues, liveThreads,
+                -1L, -1L, -1L, -1L, -1L
+        );
+    }
+
+    public MemoryMetricsSnapshot(
+            Instant timestamp,
+            long uptimeSec,
+            long heapUsedBytes,
+            long heapCommittedBytes,
+            long heapMaxBytes,
+            long oldGenUsedBytes,
+            long oldGenAfterGcBytes,
+            long directMemoryUsedBytes,
+            long directMemoryCapacityBytes,
+            long gcCount,
+            long gcTimeMs,
+            long brokerReadyBytes,
+            int totalQueues,
+            int liveThreads,
+            long osFreeMemoryBytes,
+            long osTotalMemoryBytes
+    ) {
+        this(
+                timestamp, uptimeSec, heapUsedBytes, heapCommittedBytes, heapMaxBytes,
+                oldGenUsedBytes, oldGenAfterGcBytes, directMemoryUsedBytes, directMemoryCapacityBytes,
+                gcCount, gcTimeMs, brokerReadyBytes, totalQueues, liveThreads,
+                osFreeMemoryBytes, osTotalMemoryBytes, -1L, -1L, -1L
         );
     }
 
@@ -94,6 +111,14 @@ public record MemoryMetricsSnapshot(
 
     public double osTotalMemoryMb() {
         return toMb(osTotalMemoryBytes);
+    }
+
+    public double payloadDirectUsedMb() {
+        return toMb(payloadDirectUsedBytes);
+    }
+
+    public double maxDirectMemoryMb() {
+        return toMb(maxDirectMemoryBytes);
     }
 
     private static double toMb(long bytes) {

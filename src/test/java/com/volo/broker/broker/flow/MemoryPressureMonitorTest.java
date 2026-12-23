@@ -21,6 +21,7 @@ class MemoryPressureMonitorTest {
                 0.40,
                 0.75,
                 0.80,
+                0.75,
                 256L,
                 1000L
         );
@@ -42,7 +43,7 @@ class MemoryPressureMonitorTest {
 
         // Advisor returns lowered watermarks: High = 300 MB, Low = 200 MB
         MemoryAssessment assessment = new MemoryAssessment(
-                0.10, 2000 * mb, 0.50, 300 * mb, 200 * mb, false, ""
+                0.10, 0.0, 2000 * mb, 0.50, 300 * mb, 200 * mb, false, ""
         );
         when(advisor.assess(any(), any())).thenReturn(assessment);
 
@@ -64,6 +65,7 @@ class MemoryPressureMonitorTest {
                 0.40,
                 0.75,
                 0.80,
+                0.75,
                 256L,
                 1000L
         );
@@ -81,7 +83,7 @@ class MemoryPressureMonitorTest {
         when(snapshotProvider.currentSnapshot()).thenReturn(snapshot);
 
         MemoryAssessment assessment = new MemoryAssessment(
-                0.90, 2000 * mb, 0.50, 800 * mb, 600 * mb, true, "JVM_HEAP_PRESSURE: 90.0% used >= 80.0%"
+                0.90, 0.0, 2000 * mb, 0.50, 800 * mb, 600 * mb, true, "JVM_HEAP_PRESSURE: 90.0% used >= 80.0%"
         );
         when(advisor.assess(any(), any())).thenReturn(assessment);
 
@@ -95,7 +97,7 @@ class MemoryPressureMonitorTest {
 
             // Now pressure relieves
             MemoryAssessment relievedAssessment = new MemoryAssessment(
-                0.20, 2000 * mb, 0.50, 800 * mb, 600 * mb, false, ""
+                0.20, 0.0, 2000 * mb, 0.50, 800 * mb, 600 * mb, false, ""
             );
             when(advisor.assess(any(), any())).thenReturn(relievedAssessment);
 
@@ -113,7 +115,7 @@ class MemoryPressureMonitorTest {
     void shouldRequestGc_highAllocatedLowLive_returnsTrue() {
         long mb = 1024 * 1024L;
         FlowControlProperties.Global global = new FlowControlProperties.Global(
-                0.40, 0.75, 0.80, 256L, 1000L
+                0.40, 0.75, 0.80, 0.75, 256L, 1000L
         );
         FlowControlProperties props = new FlowControlProperties(true, 0L, global, 64);
         GlobalMemoryGuard guard = new GlobalMemoryGuard(1000L * mb, 500L * mb);
@@ -164,6 +166,82 @@ class MemoryPressureMonitorTest {
 
         try (MemoryPressureMonitor monitor = new MemoryPressureMonitor(props, guard, null, snapshotProvider, advisor)) {
             assertThat(monitor.isRunning()).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("shouldRequestGc returns false when direct memory is high but heap is low")
+    void shouldRequestGc_directMemoryHighButHeapLow_returnsFalse() {
+        long mb = 1024 * 1024L;
+        FlowControlProperties.Global global = new FlowControlProperties.Global(
+                0.40, 0.75, 0.80, 0.75, 256L, 1000L
+        );
+        FlowControlProperties props = new FlowControlProperties(true, 0L, global, 64);
+        GlobalMemoryGuard guard = new GlobalMemoryGuard(1000L * mb, 500L * mb);
+        MemorySnapshotProvider snapshotProvider = mock(MemorySnapshotProvider.class);
+        MemoryPressureAdvisor advisor = new MemoryPressureAdvisor();
+
+        try (MemoryPressureMonitor monitor = new MemoryPressureMonitor(props, guard, null, snapshotProvider, advisor)) {
+            MemoryMetricsSnapshot snapshot = new MemoryMetricsSnapshot(
+                    Instant.now(), 10L,
+                    200 * mb, 400 * mb, 1000 * mb,
+                    100 * mb, 80 * mb,
+                    10 * mb, 20 * mb, 1L, 10L, 0L, 1, 5,
+                    2000 * mb, 4000 * mb,
+                    900 * mb, 100L, 1000 * mb // 90% direct, 20% heap
+            );
+
+            assertThat(monitor.shouldRequestGc(snapshot)).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("checkPressure blocks on direct memory pressure and relieves when direct usage drops without GC")
+    void checkPressure_directMemoryPressureBlocksAndRelievesWithoutGc() {
+        long mb = 1024 * 1024L;
+        FlowControlProperties.Global global = new FlowControlProperties.Global(
+                0.40, 0.75, 0.80, 0.75, 256L, 1000L
+        );
+        FlowControlProperties props = new FlowControlProperties(true, 0L, global, 64);
+        GlobalMemoryGuard guard = new GlobalMemoryGuard(1000L * mb, 500L * mb);
+        QueueFlowController flowController = mock(QueueFlowController.class);
+        MemorySnapshotProvider snapshotProvider = mock(MemorySnapshotProvider.class);
+        MemoryPressureAdvisor realAdvisor = new MemoryPressureAdvisor();
+
+        MemoryMetricsSnapshot highDirect = new MemoryMetricsSnapshot(
+                Instant.now(), 10L,
+                200 * mb, 400 * mb, 1000 * mb,
+                100 * mb, 80 * mb,
+                10 * mb, 20 * mb, 1L, 10L, 0L, 1, 5,
+                2000 * mb, 4000 * mb,
+                800 * mb, 50L, 1000 * mb // 80% direct >= 75%
+        );
+        when(snapshotProvider.currentSnapshot()).thenReturn(highDirect);
+
+        try (MemoryPressureMonitor monitor = new MemoryPressureMonitor(props, guard, flowController, snapshotProvider, realAdvisor)) {
+            monitor.checkPressure();
+
+            assertThat(guard.isBlocked()).isTrue();
+            assertThat(guard.isExternalMemoryPressure()).isTrue();
+            assertThat(guard.currentBlockReason()).contains("DIRECT_MEMORY_PRESSURE");
+            verify(flowController, times(1)).handleGlobalTransition(FlowTransition.TO_BLOCKED);
+
+            MemoryMetricsSnapshot relievedDirect = new MemoryMetricsSnapshot(
+                    Instant.now(), 11L,
+                    200 * mb, 400 * mb, 1000 * mb,
+                    100 * mb, 80 * mb,
+                    10 * mb, 20 * mb, 1L, 10L, 0L, 1, 5,
+                    2000 * mb, 4000 * mb,
+                    300 * mb, 10L, 1000 * mb // 30% direct < 75%
+            );
+            when(snapshotProvider.currentSnapshot()).thenReturn(relievedDirect);
+
+            monitor.checkPressure();
+
+            assertThat(guard.isBlocked()).isFalse();
+            assertThat(guard.isExternalMemoryPressure()).isFalse();
+            verify(flowController, times(1)).handleGlobalTransition(FlowTransition.TO_OPEN);
+            verify(flowController, times(1)).wakeEligibleWaiters();
         }
     }
 }

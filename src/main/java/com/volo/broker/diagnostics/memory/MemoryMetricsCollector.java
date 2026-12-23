@@ -3,6 +3,7 @@ package com.volo.broker.diagnostics.memory;
 import com.volo.broker.broker.flow.GlobalMemoryGuard;
 import com.volo.broker.broker.flow.MemorySnapshotProvider;
 import com.volo.broker.broker.queue.QueueManager;
+import com.volo.broker.buffer.PayloadAllocator;
 import com.volo.broker.config.MemorySamplerProperties;
 import com.volo.broker.diagnostics.memory.HostMemoryProvider.HostMemorySnapshot;
 import org.jspecify.annotations.Nullable;
@@ -26,13 +27,25 @@ public class MemoryMetricsCollector implements MemorySnapshotProvider {
     private final GlobalMemoryGuard globalMemoryGuard;
     private final QueueManager queueManager;
     private final MemorySamplerProperties.MetricsConfig metricsConfig;
+    private final @Nullable PayloadAllocator payloadAllocator;
+    private final long maxDirectMemoryBytes;
+
+    public MemoryMetricsCollector(
+            MemorySamplerProperties properties,
+            @Nullable HostMemoryProvider hostMemoryProvider,
+            @Nullable GlobalMemoryGuard globalMemoryGuard,
+            @Nullable QueueManager queueManager
+    ) {
+        this(properties, hostMemoryProvider, globalMemoryGuard, queueManager, null);
+    }
 
     @Autowired
     public MemoryMetricsCollector(
             MemorySamplerProperties properties,
             @Nullable HostMemoryProvider hostMemoryProvider,
             @Nullable GlobalMemoryGuard globalMemoryGuard,
-            @Nullable QueueManager queueManager
+            @Nullable QueueManager queueManager,
+            @Nullable PayloadAllocator payloadAllocator
     ) {
         this(
                 properties != null && properties.metrics() != null
@@ -46,7 +59,9 @@ public class MemoryMetricsCollector implements MemorySnapshotProvider {
                 ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class),
                 hostMemoryProvider,
                 globalMemoryGuard,
-                queueManager
+                queueManager,
+                payloadAllocator,
+                DirectMemoryLimitResolver.resolve(ManagementFactory.getRuntimeMXBean(), Runtime.getRuntime().maxMemory())
         );
     }
 
@@ -62,6 +77,25 @@ public class MemoryMetricsCollector implements MemorySnapshotProvider {
             @Nullable GlobalMemoryGuard globalMemoryGuard,
             @Nullable QueueManager queueManager
     ) {
+        this(metricsConfig, memoryMXBean, threadMXBean, runtimeMXBean, gcBeans, memoryPoolBeans, bufferPoolBeans,
+                hostMemoryProvider, globalMemoryGuard, queueManager, null,
+                DirectMemoryLimitResolver.resolve(runtimeMXBean, Runtime.getRuntime().maxMemory()));
+    }
+
+    public MemoryMetricsCollector(
+            MemorySamplerProperties.MetricsConfig metricsConfig,
+            MemoryMXBean memoryMXBean,
+            ThreadMXBean threadMXBean,
+            RuntimeMXBean runtimeMXBean,
+            List<GarbageCollectorMXBean> gcBeans,
+            List<MemoryPoolMXBean> memoryPoolBeans,
+            List<BufferPoolMXBean> bufferPoolBeans,
+            @Nullable HostMemoryProvider hostMemoryProvider,
+            @Nullable GlobalMemoryGuard globalMemoryGuard,
+            @Nullable QueueManager queueManager,
+            @Nullable PayloadAllocator payloadAllocator,
+            long maxDirectMemoryBytes
+    ) {
         this.metricsConfig = metricsConfig != null
                 ? metricsConfig
                 : new MemorySamplerProperties.MetricsConfig(true, true, true, true);
@@ -74,6 +108,8 @@ public class MemoryMetricsCollector implements MemorySnapshotProvider {
         this.hostMemoryProvider = hostMemoryProvider;
         this.globalMemoryGuard = globalMemoryGuard;
         this.queueManager = queueManager;
+        this.payloadAllocator = payloadAllocator;
+        this.maxDirectMemoryBytes = maxDirectMemoryBytes;
     }
 
     @Override
@@ -92,6 +128,7 @@ public class MemoryMetricsCollector implements MemorySnapshotProvider {
         int liveThreads = readLiveThreads();
         BrokerMetrics broker = readBrokerMetrics();
         HostMemorySnapshot hostMemory = readHostMemory();
+        PayloadDirectMetrics payloadDirect = readPayloadDirectMetrics();
 
         return new MemoryMetricsSnapshot(
                 now,
@@ -109,7 +146,10 @@ public class MemoryMetricsCollector implements MemorySnapshotProvider {
                 broker.totalQueues(),
                 liveThreads,
                 hostMemory.availableBytes(),
-                hostMemory.totalBytes()
+                hostMemory.totalBytes(),
+                payloadDirect.usedBytes(),
+                payloadDirect.liveBuffers(),
+                payloadDirect.maxDirectBytes()
         );
     }
 
@@ -180,9 +220,19 @@ public class MemoryMetricsCollector implements MemorySnapshotProvider {
         return -1;
     }
 
+    private PayloadDirectMetrics readPayloadDirectMetrics() {
+        if (!metricsConfig.includeDirectMemory()) {
+            return new PayloadDirectMetrics(-1L, -1L, -1L);
+        }
+        long used = payloadAllocator != null ? payloadAllocator.usedDirectBytes() : -1L;
+        long live = payloadAllocator != null ? payloadAllocator.liveBuffers() : -1L;
+        return new PayloadDirectMetrics(used, live, maxDirectMemoryBytes);
+    }
+
     private record HeapMetrics(long used, long committed, long max) {}
     private record OldGenMetrics(long used, long afterGc) {}
     private record DirectMetrics(long used, long capacity) {}
+    private record PayloadDirectMetrics(long usedBytes, long liveBuffers, long maxDirectBytes) {}
     private record GcMetrics(long count, long timeMs) {}
     private record BrokerMetrics(long readyBytes, int totalQueues) {}
 

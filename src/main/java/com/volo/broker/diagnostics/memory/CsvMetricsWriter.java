@@ -14,7 +14,7 @@ import java.util.Objects;
 public class CsvMetricsWriter implements Closeable {
 
     public static final String CSV_HEADER =
-            "timestamp,uptime_sec,heap_used_mb,heap_committed_mb,heap_max_mb,old_gen_used_mb,old_gen_after_gc_mb,direct_used_mb,direct_capacity_mb,gc_count,gc_time_ms,broker_ready_mb,total_queues,live_threads";
+            "timestamp,uptime_sec,heap_used_mb,heap_committed_mb,heap_max_mb,old_gen_used_mb,old_gen_after_gc_mb,direct_used_mb,direct_capacity_mb,gc_count,gc_time_ms,broker_ready_mb,total_queues,live_threads,payload_direct_used_mb,payload_live_buffers,max_direct_memory_mb";
 
     private final Path filePath;
     private final boolean append;
@@ -56,7 +56,7 @@ public class CsvMetricsWriter implements Closeable {
 
         String line = String.format(
                 Locale.ROOT,
-                "%s,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%.1f,%d,%d",
+                "%s,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%.1f,%d,%d,%.1f,%d,%.1f",
                 snapshot.timestamp(),
                 snapshot.uptimeSec(),
                 snapshot.heapUsedMb(),
@@ -70,7 +70,10 @@ public class CsvMetricsWriter implements Closeable {
                 snapshot.gcTimeMs(),
                 snapshot.brokerReadyMb(),
                 snapshot.totalQueues(),
-                snapshot.liveThreads()
+                snapshot.liveThreads(),
+                snapshot.payloadDirectUsedMb(),
+                snapshot.payloadLiveBuffers(),
+                snapshot.maxDirectMemoryMb()
         );
 
         writer.write(line);

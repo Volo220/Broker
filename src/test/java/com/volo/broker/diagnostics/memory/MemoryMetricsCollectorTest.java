@@ -2,9 +2,13 @@ package com.volo.broker.diagnostics.memory;
 
 import com.volo.broker.broker.flow.GlobalMemoryGuard;
 import com.volo.broker.broker.queue.QueueManager;
+import com.volo.broker.buffer.HeapPayloadAllocator;
+import com.volo.broker.buffer.PayloadAllocator;
 import com.volo.broker.config.MemorySamplerProperties;
 import com.volo.broker.diagnostics.memory.HostMemoryProvider.HostMemorySnapshot;
 import org.junit.jupiter.api.Test;
+
+import java.lang.management.ManagementFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -96,5 +100,64 @@ class MemoryMetricsCollectorTest {
         MemoryMetricsSnapshot nullSnapshot = nullResultCollector.collect();
         assertThat(nullSnapshot.osFreeMemoryBytes()).isEqualTo(-1L);
         assertThat(nullSnapshot.osTotalMemoryBytes()).isEqualTo(-1L);
+    }
+
+    @Test
+    void collect_includesPayloadDirectMetricsFromAllocatorAndLimit() {
+        MemorySamplerProperties.MetricsConfig metricsConfig =
+                new MemorySamplerProperties.MetricsConfig(true, true, true, true);
+        PayloadAllocator allocator = mock(PayloadAllocator.class);
+        when(allocator.usedDirectBytes()).thenReturn(64L * 1024 * 1024);
+        when(allocator.liveBuffers()).thenReturn(128L);
+
+        long maxDirectBytes = 512L * 1024 * 1024;
+        MemoryMetricsCollector collector = new MemoryMetricsCollector(
+                metricsConfig,
+                ManagementFactory.getMemoryMXBean(),
+                ManagementFactory.getThreadMXBean(),
+                ManagementFactory.getRuntimeMXBean(),
+                ManagementFactory.getGarbageCollectorMXBeans(),
+                ManagementFactory.getMemoryPoolMXBeans(),
+                ManagementFactory.getPlatformMXBeans(java.lang.management.BufferPoolMXBean.class),
+                null,
+                null,
+                null,
+                allocator,
+                maxDirectBytes
+        );
+
+        MemoryMetricsSnapshot snapshot = collector.collect();
+
+        assertThat(snapshot.payloadDirectUsedBytes()).isEqualTo(64L * 1024 * 1024);
+        assertThat(snapshot.payloadLiveBuffers()).isEqualTo(128L);
+        assertThat(snapshot.maxDirectMemoryBytes()).isEqualTo(maxDirectBytes);
+    }
+
+    @Test
+    void collect_withHeapAllocatorAndDisabledDirectMemory_respectsFlags() {
+        MemorySamplerProperties props = new MemorySamplerProperties(
+                true, 1000, null, null,
+                new MemorySamplerProperties.MetricsConfig(true, true, true, true)
+        );
+        MemoryMetricsCollector heapCollector = new MemoryMetricsCollector(
+                props, null, null, null, new HeapPayloadAllocator()
+        );
+        MemoryMetricsSnapshot heapSnapshot = heapCollector.collect();
+        assertThat(heapSnapshot.payloadDirectUsedBytes()).isZero();
+        assertThat(heapSnapshot.payloadLiveBuffers()).isZero();
+        assertThat(heapSnapshot.maxDirectMemoryBytes()).isPositive();
+
+        MemorySamplerProperties disabledProps = new MemorySamplerProperties(
+                true, 1000, null, null,
+                new MemorySamplerProperties.MetricsConfig(true, false, true, true)
+        );
+        PayloadAllocator allocator = mock(PayloadAllocator.class);
+        MemoryMetricsCollector disabledCollector = new MemoryMetricsCollector(
+                disabledProps, null, null, null, allocator
+        );
+        MemoryMetricsSnapshot disabledSnapshot = disabledCollector.collect();
+        assertThat(disabledSnapshot.payloadDirectUsedBytes()).isEqualTo(-1L);
+        assertThat(disabledSnapshot.payloadLiveBuffers()).isEqualTo(-1L);
+        assertThat(disabledSnapshot.maxDirectMemoryBytes()).isEqualTo(-1L);
     }
 }

@@ -21,5 +21,6 @@ broker:
       high-ratio: 0.40
       low-ratio-factor: 0.75
       heap-pressure-threshold: 0.80
+      direct-pressure-threshold: 0.75
       min-free-os-mb: 256
       check-interval-ms: 500
