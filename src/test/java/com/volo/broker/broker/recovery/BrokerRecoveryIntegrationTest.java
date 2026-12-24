@@ -12,6 +12,7 @@ import com.volo.broker.persistence.FileQueueMetadataStore;
 import com.volo.broker.persistence.MessageStore;
 import com.volo.broker.persistence.QueueMetadataStore;
 import com.volo.broker.persistence.aol.api.MessageLogStorage;
+import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.aol.store.AolMessageLogStorage;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -58,8 +59,9 @@ class BrokerRecoveryIntegrationTest {
         );
 
         // 1. Initial run: declare queues, save messages, ack some messages
-        try (MessageLogStorage logStorage = new AolMessageLogStorage(tempDir, false)) {
-            QueueMetadataStore metadataStore = new FileQueueMetadataStore(tempDir);
+        QueueStorageRegistry registry1 = new QueueStorageRegistry(tempDir);
+        try (MessageLogStorage logStorage = new AolMessageLogStorage(registry1, false)) {
+            QueueMetadataStore metadataStore = new FileQueueMetadataStore(registry1);
             MessageStore messageStore = new AolMessageStore(logStorage, metadataStore);
 
             metadataStore.save(ordersQueuePath, ordersSettings);
@@ -80,8 +82,9 @@ class BrokerRecoveryIntegrationTest {
         }
 
         // 2. Simulated restart: completely new memory state, fresh QueueManager, fresh recovery service
-        try (MessageLogStorage logStorage = new AolMessageLogStorage(tempDir, false)) {
-            QueueMetadataStore metadataStore = new FileQueueMetadataStore(tempDir);
+        QueueStorageRegistry registry2 = new QueueStorageRegistry(tempDir);
+        try (MessageLogStorage logStorage = new AolMessageLogStorage(registry2, false)) {
+            QueueMetadataStore metadataStore = new FileQueueMetadataStore(registry2);
             MessageStore messageStore = new AolMessageStore(logStorage, metadataStore);
             QueueManager queueManager = new InMemoryQueueManager();
             MessageIdGenerator idGenerator = new GlobalLongMessageIdGenerator();
@@ -139,8 +142,9 @@ class BrokerRecoveryIntegrationTest {
         QueueSettings settings = QueueSettings.defaults();
 
         // 1. Initial run: publish two messages
-        try (MessageLogStorage logStorage = new AolMessageLogStorage(tempDir, false)) {
-            QueueMetadataStore metadataStore = new FileQueueMetadataStore(tempDir);
+        QueueStorageRegistry registry1 = new QueueStorageRegistry(tempDir);
+        try (MessageLogStorage logStorage = new AolMessageLogStorage(registry1, false)) {
+            QueueMetadataStore metadataStore = new FileQueueMetadataStore(registry1);
             MessageStore messageStore = new AolMessageStore(logStorage, metadataStore);
             metadataStore.save(queuePath, settings);
 
@@ -149,8 +153,9 @@ class BrokerRecoveryIntegrationTest {
         }
 
         // 2. First restart: recover, then ACK the first recovered message using its recovered queueOffset
-        try (MessageLogStorage logStorage = new AolMessageLogStorage(tempDir, false)) {
-            QueueMetadataStore metadataStore = new FileQueueMetadataStore(tempDir);
+        QueueStorageRegistry registry2 = new QueueStorageRegistry(tempDir);
+        try (MessageLogStorage logStorage = new AolMessageLogStorage(registry2, false)) {
+            QueueMetadataStore metadataStore = new FileQueueMetadataStore(registry2);
             MessageStore messageStore = new AolMessageStore(logStorage, metadataStore);
             QueueManager queueManager = new InMemoryQueueManager();
             MessageIdGenerator idGenerator = new GlobalLongMessageIdGenerator();
@@ -166,8 +171,9 @@ class BrokerRecoveryIntegrationTest {
         }
 
         // 3. Second restart: only message 2 should remain
-        try (MessageLogStorage logStorage = new AolMessageLogStorage(tempDir, false)) {
-            QueueMetadataStore metadataStore = new FileQueueMetadataStore(tempDir);
+        QueueStorageRegistry registry3 = new QueueStorageRegistry(tempDir);
+        try (MessageLogStorage logStorage = new AolMessageLogStorage(registry3, false)) {
+            QueueMetadataStore metadataStore = new FileQueueMetadataStore(registry3);
             MessageStore messageStore = new AolMessageStore(logStorage, metadataStore);
             QueueManager queueManager = new InMemoryQueueManager();
             MessageIdGenerator idGenerator = new GlobalLongMessageIdGenerator();

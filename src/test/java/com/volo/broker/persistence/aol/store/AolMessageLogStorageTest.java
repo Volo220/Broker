@@ -165,7 +165,8 @@ class AolMessageLogStorageTest {
             }
 
             Path dataLog = tempDir.resolve("queues")
-                    .resolve("q.corrupt")
+                    .resolve("00000001")
+                    .resolve("data")
                     .resolve("data.log");
 
             byte[] garbage = new byte[]{0x00, 0x00, 0x00, 0x20, 0x7F, 0x7F, 0x7F, 0x7F};
@@ -229,12 +230,51 @@ class AolMessageLogStorageTest {
             }
 
             Path queuesRoot = tempDir.resolve("queues");
-            assertThat(Files.isDirectory(queuesRoot.resolve("finance.payments"))).isTrue();
-            assertThat(Files.isDirectory(queuesRoot.resolve("finance_invoices"))).isTrue();
+            assertThat(Files.isDirectory(queuesRoot.resolve("00000001"))).isTrue();
+            assertThat(Files.isDirectory(queuesRoot.resolve("00000002"))).isTrue();
+            assertThat(Files.exists(tempDir.resolve("broker.meta"))).isTrue();
 
             try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
                 assertThat(storage.recover("finance.payments").liveMessages()).hasSize(1);
                 assertThat(storage.recover("finance/invoices").liveMessages()).hasSize(1);
+            }
+        }
+    }
+
+    // ======================================================================
+    // Delete Queue
+    // ======================================================================
+
+    @Nested
+    @DisplayName("deleteQueue")
+    class DeleteQueue {
+
+        @Test
+        void deleteQueue_removesQueueDirectoryAndRegistryEntry() throws IOException {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+                storage.append("orders.del", msg(1, "A"));
+                Path queueDir = tempDir.resolve("queues").resolve("00000001");
+                assertThat(Files.isDirectory(queueDir)).isTrue();
+                assertThat(Files.isDirectory(queueDir.resolve("data"))).isTrue();
+                assertThat(Files.isDirectory(queueDir.resolve("state"))).isTrue();
+                assertThat(Files.isDirectory(queueDir.resolve("index"))).isTrue();
+                assertThat(Files.isDirectory(queueDir.resolve("checkpoint"))).isTrue();
+
+                storage.deleteQueue("orders.del");
+
+                assertThat(Files.exists(queueDir)).isFalse();
+                assertThat(storage.recover("orders.del").isEmpty()).isTrue();
+
+                WriteResult next = storage.append("orders.del", msg(2, "B"));
+                assertThat(next.queueOffset()).isZero();
+                assertThat(Files.isDirectory(tempDir.resolve("queues").resolve("00000002"))).isTrue();
+            }
+        }
+
+        @Test
+        void deleteQueue_unknownQueueDoesNotThrow() throws IOException {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+                storage.deleteQueue("does.not.exist");
             }
         }
     }

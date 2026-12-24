@@ -15,6 +15,7 @@ import com.volo.broker.persistence.QueueMetadataStore;
 import com.volo.broker.persistence.aol.api.MessageLogStorage;
 import com.volo.broker.persistence.aol.engine.BatchConfig;
 import com.volo.broker.persistence.aol.engine.FsyncMode;
+import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.aol.store.AolMessageLogStorage;
 
 @Configuration 
@@ -49,16 +50,22 @@ public class PersistenceConfig {
     }
 
     @Bean
-    public QueueMetadataStore queueMetadataStore() {
-        return new FileQueueMetadataStore(baseDir);
+    public QueueStorageRegistry queueStorageRegistry() {
+        return new QueueStorageRegistry(baseDir);
     }
 
-    @Bean(destroyMethod = "close") 
+    @Bean
+    public QueueMetadataStore queueMetadataStore(QueueStorageRegistry registry) {
+        return new FileQueueMetadataStore(registry);
+    }
+
+    @Bean(destroyMethod = "close")
     public MessageLogStorage messageLogStorage(
+            QueueStorageRegistry registry,
             @Qualifier("batchConfig") BatchConfig batchConfig,
             @Qualifier("ackBatchConfig") BatchConfig ackBatchConfig
     ) throws IOException {
-        return new AolMessageLogStorage(baseDir, syncAck, batchConfig, ackBatchConfig, FsyncMode.PARALLEL);
+        return new AolMessageLogStorage(registry, syncAck, batchConfig, ackBatchConfig, FsyncMode.PARALLEL);
     }
 
     @Bean(destroyMethod = "close")

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.volo.broker.broker.queue.BrokerQueue;
 import com.volo.broker.broker.queue.settings.QueueSettings;
 import com.volo.broker.persistence.aol.io.AtomicFileRenamer;
+import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.dto.StoredQueueDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,35 +21,43 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Stream;
+import java.util.OptionalLong;
 
 /**
  * File-based implementation of {@link QueueMetadataStore}.
  *
- * <p>Persists each queue's metadata into {@code <baseDir>/queues/<encodedQueueName>/queue.json}
- * using atomic file write-and-rename semantics to prevent corruption during unexpected shutdowns.
+ * <p>Persists each queue's metadata into {@code <baseDir>/queues/<queueId>/queue.json}
+ * using {@link QueueStorageRegistry} and atomic write-and-rename semantics.
  */
 public class FileQueueMetadataStore implements QueueMetadataStore {
 
     private static final Logger log = LoggerFactory.getLogger(FileQueueMetadataStore.class);
-    private static final String QUEUE_META_FILE = "queue.json";
     private static final String QUEUE_META_TMP_FILE = "queue.json.tmp";
 
     public record QueueMetadataRecord(
+            long queueId,
             String queuePath,
             long createdAt,
             QueueSettings settings
     ) {}
 
-    private final Path queuesDir;
+    private final QueueStorageRegistry registry;
     private final ObjectMapper objectMapper;
 
     public FileQueueMetadataStore(Path baseDir) {
-        this(baseDir, defaultObjectMapper());
+        this(new QueueStorageRegistry(baseDir), defaultObjectMapper());
     }
 
     public FileQueueMetadataStore(Path baseDir, ObjectMapper objectMapper) {
-        this.queuesDir = baseDir.resolve("queues");
+        this(new QueueStorageRegistry(baseDir, objectMapper), objectMapper);
+    }
+
+    public FileQueueMetadataStore(QueueStorageRegistry registry) {
+        this(registry, defaultObjectMapper());
+    }
+
+    public FileQueueMetadataStore(QueueStorageRegistry registry, ObjectMapper objectMapper) {
+        this.registry = Objects.requireNonNull(registry, "registry must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
     }
 
@@ -63,14 +72,16 @@ public class FileQueueMetadataStore implements QueueMetadataStore {
         validateQueuePath(queuePath);
         Objects.requireNonNull(settings, "settings must not be null");
 
-        Path queueDirectory = queueDir(queuePath);
-        Path targetFile = queueDirectory.resolve(QUEUE_META_FILE);
+        long queueId = registry.getOrAllocateId(queuePath);
+        Path queueDirectory = registry.queueDir(queueId);
+        Path targetFile = registry.manifestFile(queueId);
         Path tmpFile = queueDirectory.resolve(QUEUE_META_TMP_FILE);
 
         try {
             Files.createDirectories(queueDirectory);
 
             QueueMetadataRecord record = new QueueMetadataRecord(
+                    queueId,
                     queuePath,
                     System.currentTimeMillis(),
                     settings
@@ -86,7 +97,7 @@ public class FileQueueMetadataStore implements QueueMetadataStore {
 
             AtomicFileRenamer.rename(tmpFile, targetFile);
 
-            log.info("Persisted metadata for queue '{}' to '{}'", queuePath, targetFile);
+            log.info("Persisted metadata for queue '{}' (id={}) to '{}'", queuePath, queueId, targetFile);
         } catch (IOException e) {
             try {
                 Files.deleteIfExists(tmpFile);
@@ -98,13 +109,21 @@ public class FileQueueMetadataStore implements QueueMetadataStore {
     @Override
     public void delete(String queuePath) {
         validateQueuePath(queuePath);
-        Path queueDirectory = queueDir(queuePath);
-        Path metaFile = queueDirectory.resolve(QUEUE_META_FILE);
+        OptionalLong maybeId = registry.findId(queuePath);
+        if (maybeId.isEmpty()) {
+            return;
+        }
 
+        long queueId = maybeId.getAsLong();
+        Path metaFile = registry.manifestFile(queueId);
         try {
             boolean deleted = Files.deleteIfExists(metaFile);
             if (deleted) {
-                log.info("Deleted metadata file for queue '{}'", queuePath);
+                log.info("Deleted metadata file for queue '{}' (id={})", queuePath, queueId);
+            }
+            if (!Files.exists(registry.dataDir(queueId)) && !Files.exists(registry.stateDir(queueId))) {
+                registry.deleteQueueDirectory(queueId);
+                registry.remove(queuePath);
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to delete queue metadata for '" + queuePath + "'", e);
@@ -113,35 +132,38 @@ public class FileQueueMetadataStore implements QueueMetadataStore {
 
     @Override
     public List<StoredQueueDto> loadAll() {
-        if (!Files.exists(queuesDir)) {
+        var entries = registry.allEntries();
+        if (entries.isEmpty()) {
             return List.of();
         }
 
         List<StoredQueueDto> result = new ArrayList<>();
-        try (Stream<Path> stream = Files.list(queuesDir)) {
-            stream.filter(Files::isDirectory).forEach(dir -> {
-                Path metaFile = dir.resolve(QUEUE_META_FILE);
-                if (Files.isRegularFile(metaFile)) {
-                    try {
-                        QueueMetadataRecord record = objectMapper.readValue(metaFile.toFile(), QueueMetadataRecord.class);
-                        result.add(new StoredQueueDto(record.queuePath(), record.settings()));
-                    } catch (IOException e) {
-                        log.error("Failed to load queue metadata from '{}': {}", metaFile, e.getMessage(), e);
-                    }
-                }
-            });
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to list queues directory: " + queuesDir, e);
+        for (var entry : entries.entrySet()) {
+            Path metaFile = registry.manifestFile(entry.getValue());
+            if (!Files.isRegularFile(metaFile)) {
+                continue;
+            }
+            try {
+                QueueMetadataRecord record = objectMapper.readValue(metaFile.toFile(), QueueMetadataRecord.class);
+                result.add(new StoredQueueDto(record.queuePath(), record.settings()));
+            } catch (IOException e) {
+                log.error("Failed to load queue metadata from '{}': {}", metaFile, e.getMessage(), e);
+            }
         }
 
-        log.info("Loaded {} queue definition(s) from '{}'", result.size(), queuesDir);
+        log.info("Loaded {} queue definition(s) from registry", result.size());
         return result;
     }
 
     @Override
     public Optional<QueueSettings> find(String queuePath) {
         validateQueuePath(queuePath);
-        Path metaFile = queueDir(queuePath).resolve(QUEUE_META_FILE);
+        OptionalLong maybeId = registry.findId(queuePath);
+        if (maybeId.isEmpty()) {
+            return Optional.empty();
+        }
+
+        Path metaFile = registry.manifestFile(maybeId.getAsLong());
         if (!Files.isRegularFile(metaFile)) {
             return Optional.empty();
         }
@@ -153,17 +175,6 @@ public class FileQueueMetadataStore implements QueueMetadataStore {
             log.error("Failed to read queue metadata from '{}': {}", metaFile, e.getMessage(), e);
             return Optional.empty();
         }
-    }
-
-    private Path queueDir(String queuePath) {
-        return queuesDir.resolve(encodeQueueName(queuePath));
-    }
-
-    public static String encodeQueueName(String queuePath) {
-        return queuePath
-                .replace('/', '_')
-                .replace('\\', '_')
-                .replace('\0', '_');
     }
 
     private static void validateQueuePath(String queuePath) {
@@ -180,4 +191,3 @@ public class FileQueueMetadataStore implements QueueMetadataStore {
         return mapper;
     }
 }
-

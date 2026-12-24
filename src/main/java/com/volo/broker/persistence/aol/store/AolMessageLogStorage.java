@@ -12,6 +12,7 @@ import com.volo.broker.persistence.aol.engine.BatchConfig;
 import com.volo.broker.persistence.aol.engine.FsyncMode;
 import com.volo.broker.persistence.aol.io.AolFileChannel;
 import com.volo.broker.persistence.aol.io.SegmentTailValidator;
+import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -22,6 +23,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -65,7 +67,7 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         }
     }
 
-    private final Path baseDir;
+    private final QueueStorageRegistry registry;
     private final DataRecordCodec codec;
     private final SegmentTailValidator tailValidator;
     private final AolMpscEngine mpscEngine;
@@ -84,23 +86,37 @@ public final class AolMessageLogStorage implements MessageLogStorage {
      * @throws IOException if the root directory cannot be created
      */
     public AolMessageLogStorage(Path baseDir) throws IOException {
-        this(baseDir, false, BatchConfig.DEFAULT_DATA, BatchConfig.DEFAULT_ACK, FsyncMode.PARALLEL);
+        this(new QueueStorageRegistry(baseDir), false, BatchConfig.DEFAULT_DATA, BatchConfig.DEFAULT_ACK, FsyncMode.PARALLEL);
     }
 
     public AolMessageLogStorage(Path baseDir, boolean syncAck) throws IOException {
-        this(baseDir, syncAck, BatchConfig.DEFAULT_DATA, BatchConfig.DEFAULT_ACK, FsyncMode.PARALLEL);
+        this(new QueueStorageRegistry(baseDir), syncAck, BatchConfig.DEFAULT_DATA, BatchConfig.DEFAULT_ACK, FsyncMode.PARALLEL);
     }
 
     public AolMessageLogStorage(Path baseDir, FsyncMode fsyncMode) throws IOException {
-        this(baseDir, false, BatchConfig.DEFAULT_DATA, BatchConfig.DEFAULT_ACK, fsyncMode);
+        this(new QueueStorageRegistry(baseDir), false, BatchConfig.DEFAULT_DATA, BatchConfig.DEFAULT_ACK, fsyncMode);
     }
 
     public AolMessageLogStorage(Path baseDir, boolean syncAck, FsyncMode fsyncMode) throws IOException {
-        this(baseDir, syncAck, BatchConfig.DEFAULT_DATA, BatchConfig.DEFAULT_ACK, fsyncMode);
+        this(new QueueStorageRegistry(baseDir), syncAck, BatchConfig.DEFAULT_DATA, BatchConfig.DEFAULT_ACK, fsyncMode);
     }
 
     public AolMessageLogStorage(Path baseDir, boolean syncAck, BatchConfig batchConfig, BatchConfig ackBatchConfig, FsyncMode fsyncMode) throws IOException {
-        this.baseDir = Objects.requireNonNull(baseDir, "baseDir");
+        this(new QueueStorageRegistry(baseDir), syncAck, batchConfig, ackBatchConfig, fsyncMode);
+    }
+
+    public AolMessageLogStorage(QueueStorageRegistry registry, boolean syncAck) throws IOException {
+        this(registry, syncAck, BatchConfig.DEFAULT_DATA, BatchConfig.DEFAULT_ACK, FsyncMode.PARALLEL);
+    }
+
+    public AolMessageLogStorage(
+            QueueStorageRegistry registry,
+            boolean syncAck,
+            BatchConfig batchConfig,
+            BatchConfig ackBatchConfig,
+            FsyncMode fsyncMode
+    ) throws IOException {
+        this.registry = Objects.requireNonNull(registry, "registry must not be null");
         this.codec = new DataRecordCodec();
         this.tailValidator = new SegmentTailValidator(codec);
         FsyncMode mode = fsyncMode != null ? fsyncMode : FsyncMode.PARALLEL;
@@ -108,7 +124,6 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         BatchConfig ackConfig = ackBatchConfig != null ? ackBatchConfig : BatchConfig.DEFAULT_ACK;
         this.mpscEngine = new AolMpscEngine(codec, dataConfig, ackConfig, mode);
         this.syncAck = syncAck;
-        Files.createDirectories(baseDir);
 
         this.shutdownHook = new Thread(() -> {
             try {
@@ -228,16 +243,22 @@ public final class AolMessageLogStorage implements MessageLogStorage {
     public RecoveryResult recover(String queuePath) throws IOException {
         validateQueuePath(queuePath);
 
-        Path queueDir  = queueDir(queuePath);
-        Path dataPath  = queueDir.resolve(DATA_FILE_NAME);
-        Path ackedPath = queueDir.resolve(ACKED_FILE_NAME);
-
-        if (!Files.exists(dataPath)) {
-            log.info("No data.log for queue '" + queuePath + "' — starting fresh.");
+        OptionalLong maybeId = registry.findId(queuePath);
+        if (maybeId.isEmpty()) {
+            log.info("No registry entry for queue '{}' — starting fresh.", queuePath);
             return RecoveryResult.empty();
         }
 
-        Files.createDirectories(queueDir);
+        long queueId = maybeId.getAsLong();
+        Path dataPath = registry.dataDir(queueId).resolve(DATA_FILE_NAME);
+        Path ackedPath = registry.stateDir(queueId).resolve(ACKED_FILE_NAME);
+
+        if (!Files.exists(dataPath)) {
+            log.info("No data.log for queue '{}' (id={}) — starting fresh.", queuePath, queueId);
+            return RecoveryResult.empty();
+        }
+
+        registry.ensureQueueDirectories(queueId);
 
         AolFileChannel dataFile = AolFileChannel.openExisting(dataPath);
         try {
@@ -285,10 +306,13 @@ public final class AolMessageLogStorage implements MessageLogStorage {
             qf.close();
         }
 
-        Path queueDir = queueDir(queuePath);
-        Files.deleteIfExists(queueDir.resolve(DATA_FILE_NAME));
-        Files.deleteIfExists(queueDir.resolve(ACKED_FILE_NAME));
-        log.info("Deleted AOL log files for queue '{}'.", queuePath);
+        OptionalLong maybeId = registry.findId(queuePath);
+        if (maybeId.isPresent()) {
+            long queueId = maybeId.getAsLong();
+            registry.deleteQueueDirectory(queueId);
+            registry.remove(queuePath);
+            log.info("Deleted AOL directory and registry entry for queue '{}' (id={}).", queuePath, queueId);
+        }
     }
 
     @Override
@@ -355,10 +379,10 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         QueueFiles existing = openFiles.get(queuePath);
         if (existing != null) return existing;
 
-        Path queueDir  = queueDir(queuePath);
-        Path dataPath  = queueDir.resolve(DATA_FILE_NAME);
-        Path ackedPath = queueDir.resolve(ACKED_FILE_NAME);
-        Files.createDirectories(queueDir);
+        long queueId = registry.getOrAllocateId(queuePath);
+        registry.ensureQueueDirectories(queueId);
+        Path dataPath = registry.dataDir(queueId).resolve(DATA_FILE_NAME);
+        Path ackedPath = registry.stateDir(queueId).resolve(ACKED_FILE_NAME);
 
         AolFileChannel dataFile = Files.exists(dataPath)
                 ? AolFileChannel.openExisting(dataPath)
@@ -371,7 +395,7 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         QueueFiles qf = new QueueFiles(dataFile, ackedFile);
         openFiles.put(queuePath, qf);
         mpscEngine.registerQueue(queuePath, dataFile, ackedFile, 0L);
-        log.info("Registered new queue '{}' in MPSC engine.", queuePath);
+        log.info("Registered new queue '{}' (id={}) in MPSC engine.", queuePath, queueId);
         return qf;
     }
 
@@ -426,17 +450,6 @@ public final class AolMessageLogStorage implements MessageLogStorage {
 
         long nextOffset = maxOffset < 0 ? 0L : maxOffset + 1;
         return new ScanResult(live, nextOffset);
-    }
-
-    private Path queueDir(String queuePath) {
-        return baseDir.resolve("queues").resolve(encodeQueueName(queuePath));
-    }
-
-    private static String encodeQueueName(String queuePath) {
-        return queuePath
-                .replace('/', '_')
-                .replace('\\', '_')
-                .replace('\0', '_');
     }
 
     private static void validateQueuePath(String queuePath) {

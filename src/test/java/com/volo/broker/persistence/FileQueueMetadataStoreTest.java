@@ -3,6 +3,7 @@ package com.volo.broker.persistence;
 import com.volo.broker.broker.queue.BrokerQueue;
 import com.volo.broker.broker.queue.settings.*;
 import com.volo.broker.broker.router.QueuePath;
+import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.dto.StoredQueueDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -23,11 +24,13 @@ class FileQueueMetadataStoreTest {
     @TempDir
     Path tempDir;
 
+    private QueueStorageRegistry registry;
     private FileQueueMetadataStore store;
 
     @BeforeEach
     void setUp() {
-        store = new FileQueueMetadataStore(tempDir);
+        registry = new QueueStorageRegistry(tempDir);
+        store = new FileQueueMetadataStore(registry);
     }
 
     @Test
@@ -112,6 +115,7 @@ class FileQueueMetadataStoreTest {
 
         assertThat(store.find("temp.queue")).isEmpty();
         assertThat(store.loadAll()).isEmpty();
+        assertThat(registry.findId("temp.queue")).isEmpty();
     }
 
     @Test
@@ -125,7 +129,8 @@ class FileQueueMetadataStoreTest {
     void loadAll_corruptedFile_isSkippedGracefully() throws IOException {
         store.save("valid.queue", QueueSettings.defaults());
 
-        Path corruptDir = tempDir.resolve("queues").resolve("corrupt_queue");
+        long corruptId = registry.getOrAllocateId("corrupt.queue");
+        Path corruptDir = registry.queueDir(corruptId);
         Files.createDirectories(corruptDir);
         Files.writeString(corruptDir.resolve("queue.json"), "NOT_VALID_JSON{{{");
 
@@ -186,7 +191,8 @@ class FileQueueMetadataStoreTest {
                 }
                 """;
 
-        Path queueDir = tempDir.resolve("queues").resolve("legacy.queue");
+        long legacyId = registry.getOrAllocateId("legacy.queue");
+        Path queueDir = registry.queueDir(legacyId);
         Files.createDirectories(queueDir);
         Files.writeString(queueDir.resolve("queue.json"), legacyJson);
 
