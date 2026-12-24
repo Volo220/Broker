@@ -13,6 +13,8 @@ broker:
     linger-micros: 1500
     ack-batch-size: 512
     ack-linger-micros: 4000
+    segment-target-bytes: 268435456
+    max-message-bytes: 67108864
     
   flow-control:
     enabled: true

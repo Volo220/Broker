@@ -1,11 +1,12 @@
 package com.volo.broker.persistence.aol.store;
 
 import com.volo.broker.broker.message.QueuedMessage;
+import com.volo.broker.buffer.HeapPayloadAllocator;
+import com.volo.broker.buffer.PayloadAllocator;
 import com.volo.broker.persistence.aol.api.MessageLogStorage;
 import com.volo.broker.persistence.aol.api.RecoveryResult;
 import com.volo.broker.persistence.aol.api.WriteResult;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
-import com.volo.broker.persistence.aol.codec.DecodedRecord;
 import com.volo.broker.persistence.aol.engine.AolMpscEngine;
 import com.volo.broker.persistence.aol.engine.AolStorageEngine;
 import com.volo.broker.persistence.aol.engine.BatchConfig;
@@ -13,6 +14,8 @@ import com.volo.broker.persistence.aol.engine.FsyncMode;
 import com.volo.broker.persistence.aol.io.AolFileChannel;
 import com.volo.broker.persistence.aol.io.SegmentTailValidator;
 import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
+import com.volo.broker.persistence.aol.segment.QueueDataLog;
+import com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -40,21 +43,19 @@ public final class AolMessageLogStorage implements MessageLogStorage {
 
     private static final Logger log = LoggerFactory.getLogger(AolMessageLogStorage.class);
 
-    private static final String DATA_FILE_NAME   = "data.log";
     private static final String ACKED_FILE_NAME  = "acked.bin";
     private static final int    ACKED_ENTRY_SIZE = Long.BYTES; // 8 bytes per offset
-    private static final int    RECORD_LEN_FIELD = Integer.BYTES; // 4 bytes
 
     public enum StorageEngineType {
         MPSC
     }
 
-    private record QueueFiles(AolFileChannel dataFile, AolFileChannel ackedFile) implements Closeable {
+    private record QueueFiles(QueueDataLog dataLog, AolFileChannel ackedFile) implements Closeable {
         @Override
         public void close() throws IOException {
             IOException first = null;
             try {
-                dataFile.close();
+                dataLog.close();
             } catch (IOException e) {
                 first = e;
             }
@@ -68,6 +69,7 @@ public final class AolMessageLogStorage implements MessageLogStorage {
     }
 
     private final QueueStorageRegistry registry;
+    private final SegmentRolloverPolicy rolloverPolicy;
     private final DataRecordCodec codec;
     private final SegmentTailValidator tailValidator;
     private final AolMpscEngine mpscEngine;
@@ -116,8 +118,23 @@ public final class AolMessageLogStorage implements MessageLogStorage {
             BatchConfig ackBatchConfig,
             FsyncMode fsyncMode
     ) throws IOException {
+        this(registry, syncAck, batchConfig, ackBatchConfig, fsyncMode,
+                SegmentRolloverPolicy.DEFAULT, new HeapPayloadAllocator());
+    }
+
+    public AolMessageLogStorage(
+            QueueStorageRegistry registry,
+            boolean syncAck,
+            BatchConfig batchConfig,
+            BatchConfig ackBatchConfig,
+            FsyncMode fsyncMode,
+            SegmentRolloverPolicy rolloverPolicy,
+            PayloadAllocator payloadAllocator
+    ) throws IOException {
         this.registry = Objects.requireNonNull(registry, "registry must not be null");
-        this.codec = new DataRecordCodec();
+        this.rolloverPolicy = rolloverPolicy != null ? rolloverPolicy : SegmentRolloverPolicy.DEFAULT;
+        PayloadAllocator allocator = payloadAllocator != null ? payloadAllocator : new HeapPayloadAllocator();
+        this.codec = new DataRecordCodec(allocator);
         this.tailValidator = new SegmentTailValidator(codec);
         FsyncMode mode = fsyncMode != null ? fsyncMode : FsyncMode.PARALLEL;
         BatchConfig dataConfig = batchConfig != null ? batchConfig : BatchConfig.DEFAULT_DATA;
@@ -250,48 +267,58 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         }
 
         long queueId = maybeId.getAsLong();
-        Path dataPath = registry.dataDir(queueId).resolve(DATA_FILE_NAME);
+        Path dataDir = registry.dataDir(queueId);
         Path ackedPath = registry.stateDir(queueId).resolve(ACKED_FILE_NAME);
 
-        if (!Files.exists(dataPath)) {
-            log.info("No data.log for queue '{}' (id={}) — starting fresh.", queuePath, queueId);
+        if (!Files.isDirectory(dataDir)) {
+            log.info("No data directory for queue '{}' (id={}) — starting fresh.", queuePath, queueId);
             return RecoveryResult.empty();
         }
 
         registry.ensureQueueDirectories(queueId);
 
-        AolFileChannel dataFile = AolFileChannel.openExisting(dataPath);
+        QueueDataLog dataLog = QueueDataLog.open(dataDir, rolloverPolicy, codec, tailValidator);
+        if (dataLog.isEmpty()) {
+            dataLog.close();
+            log.info("No data segments for queue '{}' (id={}) — starting fresh.", queuePath, queueId);
+            return RecoveryResult.empty();
+        }
+
         try {
-            SegmentTailValidator.ValidationResult tailResult = tailValidator.validate(dataFile);
-            if (tailResult.truncationNeeded()) {
-                log.warn("Queue '{}': truncating corrupt tail at {} (was {})",
-                        queuePath, tailResult.lastValidPosition(), dataFile.size());
-                dataFile.truncate(tailResult.lastValidPosition());
-            }
-
             Set<Long> ackedOffsets = loadAckedOffsets(ackedPath);
+            List<QueuedMessage> live = new ArrayList<>();
+            long[] maxOffset = {-1L};
 
-            ScanResult scan = scanDataFile(dataFile, ackedOffsets);
+            dataLog.scanAll(decoded -> {
+                if (decoded.queueOffset() > maxOffset[0]) {
+                    maxOffset[0] = decoded.queueOffset();
+                }
+                if (ackedOffsets.contains(decoded.queueOffset())) {
+                    decoded.message().getPayload().release();
+                } else {
+                    live.add(decoded.message().asRedelivered());
+                }
+            });
+
+            long nextOffset = maxOffset[0] < 0 ? 0L : maxOffset[0] + 1;
 
             AolFileChannel ackedFile = Files.exists(ackedPath)
                     ? AolFileChannel.openExisting(ackedPath)
                     : AolFileChannel.createNew(ackedPath);
 
-            QueueFiles qf = new QueueFiles(dataFile, ackedFile);
+            QueueFiles qf = new QueueFiles(dataLog, ackedFile);
             QueueFiles previous = openFiles.put(queuePath, qf);
-            mpscEngine.registerQueue(queuePath, dataFile, ackedFile, scan.nextOffset());
+            mpscEngine.registerQueue(queuePath, dataLog, ackedFile, nextOffset);
             if (previous != null) {
                 log.warn("Queue '{}' was already recovered — closing old files.", queuePath);
                 previous.close();
             }
 
-            log.info("Queue '" + queuePath + "' recovered: "
-                    + scan.liveMessages().size() + " live messages, nextOffset=" + scan.nextOffset());
-
-            return new RecoveryResult(scan.liveMessages(), scan.nextOffset());
+            log.info("Queue '{}' recovered: {} live messages, nextOffset={}", queuePath, live.size(), nextOffset);
+            return new RecoveryResult(live, nextOffset);
 
         } catch (Exception e) {
-            dataFile.close();
+            dataLog.close();
             throw e;
         }
     }
@@ -353,7 +380,7 @@ public final class AolMessageLogStorage implements MessageLogStorage {
 
                 =======================================================
                 [AOL Storage Shutdown] Fsync Statistics:
-                  - Message data forces (data.log) : %d
+                  - Message data forces (segments)  : %d
                   - Ack forces (acked.bin)          : %d
                   - Total fsync force() calls       : %d
                 =======================================================""",
@@ -381,20 +408,17 @@ public final class AolMessageLogStorage implements MessageLogStorage {
 
         long queueId = registry.getOrAllocateId(queuePath);
         registry.ensureQueueDirectories(queueId);
-        Path dataPath = registry.dataDir(queueId).resolve(DATA_FILE_NAME);
+        Path dataDir = registry.dataDir(queueId);
         Path ackedPath = registry.stateDir(queueId).resolve(ACKED_FILE_NAME);
 
-        AolFileChannel dataFile = Files.exists(dataPath)
-                ? AolFileChannel.openExisting(dataPath)
-                : AolFileChannel.createNew(dataPath);
-
+        QueueDataLog dataLog = QueueDataLog.open(dataDir, rolloverPolicy, codec, tailValidator);
         AolFileChannel ackedFile = Files.exists(ackedPath)
                 ? AolFileChannel.openExisting(ackedPath)
                 : AolFileChannel.createNew(ackedPath);
 
-        QueueFiles qf = new QueueFiles(dataFile, ackedFile);
+        QueueFiles qf = new QueueFiles(dataLog, ackedFile);
         openFiles.put(queuePath, qf);
-        mpscEngine.registerQueue(queuePath, dataFile, ackedFile, 0L);
+        mpscEngine.registerQueue(queuePath, dataLog, ackedFile, dataLog.nextOffset());
         log.info("Registered new queue '{}' (id={}) in MPSC engine.", queuePath, queueId);
         return qf;
     }
@@ -413,51 +437,10 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         return offsets;
     }
 
-    /**
-     * Sequentially scans {@code dataFile} from position 0, decoding every record.
-     * Skips acked messages.
-     */
-    private ScanResult scanDataFile(AolFileChannel dataFile,
-                                    Set<Long> ackedOffsets) throws IOException {
-        List<QueuedMessage> live      = new ArrayList<>();
-        long                maxOffset = -1;
-        long                pos       = 0;
-        long                fileSize  = dataFile.size();
-
-        while (pos + RECORD_LEN_FIELD <= fileSize) {
-
-            ByteBuffer lenBuf      = dataFile.read(pos, RECORD_LEN_FIELD);
-            int        recordLength = lenBuf.getInt();
-
-            int  minBody   = DataRecordCodec.FIXED_BODY_SIZE + RECORD_LEN_FIELD; // 43
-            long recordEnd = pos + RECORD_LEN_FIELD + recordLength;
-
-            if (recordLength < minBody || recordEnd > fileSize) {
-                break;
-            }
-
-            ByteBuffer  recordBuf = dataFile.read(pos, RECORD_LEN_FIELD + recordLength);
-            DecodedRecord decoded = codec.decode(recordBuf);
-
-            maxOffset = Math.max(maxOffset, decoded.queueOffset());
-
-            if (!ackedOffsets.contains(decoded.queueOffset())) {
-                live.add(decoded.message().asRedelivered());
-            }
-
-            pos = recordEnd;
-        }
-
-        long nextOffset = maxOffset < 0 ? 0L : maxOffset + 1;
-        return new ScanResult(live, nextOffset);
-    }
-
     private static void validateQueuePath(String queuePath) {
         if (queuePath == null || queuePath.isBlank()) {
             throw new IllegalArgumentException("queuePath must not be null or blank");
         }
     }
-
-    private record ScanResult(List<QueuedMessage> liveMessages, long nextOffset) {}
 }
 

@@ -52,6 +52,7 @@ public final class AolFileChannel implements AolFile {
         this.filePath = path;
         this.channel = FileChannel.open(path, options);
         this.writePosition = channel.size(); // 0 for new files; EOF for existing ones
+        this.channel.position(this.writePosition);
     }
 
 
@@ -73,31 +74,55 @@ public final class AolFileChannel implements AolFile {
         return startPosition;
     }
 
+    @Override
+    public long write(ByteBuffer[] srcs) throws IOException {
+        long totalRemaining = 0;
+        for (ByteBuffer src : srcs) {
+            totalRemaining += src.remaining();
+        }
+        if (totalRemaining <= 0) {
+            throw new IllegalArgumentException("source buffers have no remaining bytes");
+        }
+
+        long startPosition = writePosition;
+        channel.position(startPosition);
+        long writtenTotal = 0;
+        while (writtenTotal < totalRemaining) {
+            writtenTotal += channel.write(srcs);
+        }
+        writePosition = startPosition + writtenTotal;
+        return startPosition;
+    }
+
    
     @Override
     public ByteBuffer read(long position, int length) throws IOException {
-        if (position < 0) {
-            throw new IllegalArgumentException("position must be >= 0, got: " + position);
-        }
         if (length <= 0) {
             throw new IllegalArgumentException("length must be > 0, got: " + length);
         }
-
         ByteBuffer buf = ByteBuffer.allocate(length);
-        long readPos   = position;
+        read(position, buf);
+        buf.flip();
+        return buf;
+    }
 
-        while (buf.hasRemaining()) {
-            int read = channel.read(buf, readPos);
+    @Override
+    public void read(long position, ByteBuffer dst) throws IOException {
+        if (position < 0) {
+            throw new IllegalArgumentException("position must be >= 0, got: " + position);
+        }
+        int requested = dst.remaining();
+        long readPos = position;
+
+        while (dst.hasRemaining()) {
+            int read = channel.read(dst, readPos);
             if (read == -1) {
                 throw new EOFException(
                         "Unexpected end of file in %s at position %d (requested %d bytes, got %d)"
-                                .formatted(filePath, position, length, length - buf.remaining()));
+                                .formatted(filePath, position, requested, requested - dst.remaining()));
             }
             readPos += read;
         }
-
-        buf.flip();
-        return buf;
     }
 
  

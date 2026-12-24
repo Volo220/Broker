@@ -237,6 +237,77 @@ class AolFileChannelTest {
     }
 
     // ======================================================================
+    // Gathering write & positional read into dst
+    // ======================================================================
+
+    @Nested
+    @DisplayName("gathering write and positional read into ByteBuffer")
+    class GatheringIo {
+
+        @Test
+        void write_array_writes_all_slices_sequentially_and_returns_start_position() throws IOException {
+            Path file = tempDir.resolve("gather.log");
+            ByteBuffer s1 = ByteBuffer.wrap("Hello, ".getBytes());
+            ByteBuffer s2 = ByteBuffer.allocateDirect(6);
+            s2.put("World!".getBytes()).flip();
+            ByteBuffer s3 = ByteBuffer.wrap(" #1".getBytes());
+
+            try (AolFileChannel seg = AolFileChannel.createNew(file)) {
+                long pos0 = seg.write(new ByteBuffer[]{s1, s2, s3});
+                assertThat(pos0).isZero();
+                assertThat(seg.size()).isEqualTo(16L);
+                assertThat(s1.hasRemaining()).isFalse();
+                assertThat(s2.hasRemaining()).isFalse();
+                assertThat(s3.hasRemaining()).isFalse();
+
+                ByteBuffer dst = ByteBuffer.allocate(16);
+                seg.read(0, dst);
+                dst.flip();
+                byte[] out = new byte[16];
+                dst.get(out);
+                assertThat(new String(out)).isEqualTo("Hello, World! #1");
+            }
+        }
+
+        @Test
+        void write_array_with_no_remaining_bytes_throws_illegal_argument_exception() throws IOException {
+            Path file = tempDir.resolve("gather-empty.log");
+            try (AolFileChannel seg = AolFileChannel.createNew(file)) {
+                assertThatThrownBy(() -> seg.write(new ByteBuffer[]{ByteBuffer.allocate(0)}))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+        }
+
+        @Test
+        void read_into_buffer_beyond_eof_throws_eof_exception() throws IOException {
+            Path file = tempDir.resolve("read-dst-eof.log");
+            try (AolFileChannel seg = AolFileChannel.createNew(file)) {
+                seg.write(ByteBuffer.wrap(new byte[]{1, 2, 3}));
+                ByteBuffer dst = ByteBuffer.allocate(10);
+                assertThatThrownBy(() -> seg.read(0, dst))
+                        .isInstanceOf(java.io.EOFException.class);
+            }
+        }
+
+        @Test
+        void read_into_direct_buffer_does_not_alter_write_position() throws IOException {
+            Path file = tempDir.resolve("read-pos.log");
+            try (AolFileChannel seg = AolFileChannel.createNew(file)) {
+                seg.write(ByteBuffer.wrap(new byte[]{10, 20, 30, 40}));
+                ByteBuffer direct = ByteBuffer.allocateDirect(2);
+                seg.read(1, direct);
+                direct.flip();
+                assertThat(direct.get()).isEqualTo((byte) 20);
+                assertThat(direct.get()).isEqualTo((byte) 30);
+
+                long pos = seg.write(ByteBuffer.wrap(new byte[]{50}));
+                assertThat(pos).isEqualTo(4L);
+                assertThat(seg.size()).isEqualTo(5L);
+            }
+        }
+    }
+
+    // ======================================================================
     // Error cases
     // ======================================================================
 

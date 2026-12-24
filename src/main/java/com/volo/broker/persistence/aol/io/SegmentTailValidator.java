@@ -4,7 +4,6 @@ import com.volo.broker.persistence.aol.codec.CodecException;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 
 /**
  * Scans the tail of an active data segment to find the last complete,
@@ -52,36 +51,37 @@ public final class SegmentTailValidator {
      * @throws IOException if reading the file fails for reasons other than a corrupt record
      */
     public ValidationResult validate(AolFile file) throws IOException {
+        return validate(file, 0L);
+    }
+
+    /**
+     * Scans {@code file} starting at {@code startPosition}, walking through records one-by-one.
+     * Uses streaming decoding to avoid copying large payloads onto the JVM heap.
+     */
+    public ValidationResult validate(AolFile file, long startPosition) throws IOException {
         long fileSize          = file.size();
-        long scanPosition      = 0;
-        long lastValidPosition = 0;
+        long scanPosition      = startPosition;
+        long lastValidPosition = startPosition;
         int  recordsFound      = 0;
 
         while (scanPosition + RECORD_LENGTH_FIELD_SIZE <= fileSize) {
-
-            ByteBuffer lenBuf = file.read(scanPosition, RECORD_LENGTH_FIELD_SIZE);
-            int recordLength  = lenBuf.getInt();
-
+            int recordLength = file.read(scanPosition, RECORD_LENGTH_FIELD_SIZE).getInt();
             if (recordLength < MINIMUM_RECORD_LENGTH) {
                 break;
             }
 
             long recordEnd = scanPosition + RECORD_LENGTH_FIELD_SIZE + recordLength;
             if (recordEnd > fileSize) {
-                // Record body was not fully written
                 break;
             }
 
-            int totalRecordSize = RECORD_LENGTH_FIELD_SIZE + recordLength;
-            ByteBuffer recordBuf = file.read(scanPosition, totalRecordSize);
-
             try {
-                codec.decode(recordBuf);
+                var decoded = codec.decode(file, scanPosition, recordLength);
+                decoded.message().getPayload().release();
                 lastValidPosition = recordEnd;
                 recordsFound++;
                 scanPosition = recordEnd;
             } catch (CodecException e) {
-                // TODO: Corrupt record (bad CRC, unsupported version, etc.) → stop here
                 break;
             }
         }

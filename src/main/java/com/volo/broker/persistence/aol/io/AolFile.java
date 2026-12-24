@@ -21,6 +21,16 @@ public interface AolFile extends Closeable {
     long write(ByteBuffer data) throws IOException;
 
     /**
+     * Appends all remaining bytes from {@code srcs} to the end of the file using gathering I/O.
+     * Each buffer's position is advanced to its limit after the call.
+     *
+     * @param srcs buffers to write; total remaining bytes must be at least 1
+     * @return the file offset where the written bytes begin
+     * @throws IOException if the write fails
+     */
+    long write(ByteBuffer[] srcs) throws IOException;
+
+    /**
      * Reads exactly {@code length} bytes starting at {@code position}.
      *
      * @param position absolute byte offset in the file
@@ -31,6 +41,18 @@ public interface AolFile extends Closeable {
      * @throws IllegalArgumentException      if {@code position < 0} or {@code length ≤ 0}
      */
     ByteBuffer read(long position, int length) throws IOException;
+
+    /**
+     * Reads exactly {@code dst.remaining()} bytes starting at {@code position} into {@code dst},
+     * without changing the file's write position.
+     *
+     * @param position absolute byte offset in the file
+     * @param dst      destination buffer (heap or direct)
+     * @throws IOException              if the read fails
+     * @throws java.io.EOFException     if the file ends before {@code dst} is filled
+     * @throws IllegalArgumentException if {@code position < 0}
+     */
+    void read(long position, ByteBuffer dst) throws IOException;
 
     /**
      * Returns the current file size in bytes.

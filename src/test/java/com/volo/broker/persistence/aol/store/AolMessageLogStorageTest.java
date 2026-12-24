@@ -167,7 +167,7 @@ class AolMessageLogStorageTest {
             Path dataLog = tempDir.resolve("queues")
                     .resolve("00000001")
                     .resolve("data")
-                    .resolve("data.log");
+                    .resolve("00000000000000000000.log");
 
             byte[] garbage = new byte[]{0x00, 0x00, 0x00, 0x20, 0x7F, 0x7F, 0x7F, 0x7F};
             Files.write(dataLog, garbage, StandardOpenOption.APPEND);
@@ -363,6 +363,35 @@ class AolMessageLogStorageTest {
             // Close prints statistics and is idempotent
             storage.close();
             storage.close(); // second close should not throw or fail
+        }
+
+        @Test
+        void multi_segment_rollover_and_recovery_preserves_all_unacked_messages() throws IOException {
+            var registry = new com.volo.broker.persistence.aol.metadata.QueueStorageRegistry(tempDir);
+            var policy = new com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy(256L, 4096);
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(
+                    registry, false, null, null, FsyncMode.PARALLEL, policy, null)) {
+                for (int i = 0; i < 6; i++) {
+                    storage.append("q.seg", msg(i + 1, "payload-" + "x".repeat(80) + "-" + i));
+                }
+                storage.acknowledge("q.seg", 1L);
+                storage.acknowledge("q.seg", 4L);
+            }
+
+            Path dataDir = tempDir.resolve("queues").resolve("00000001").resolve("data");
+            try (var files = Files.list(dataDir)) {
+                long segmentCount = files.filter(p -> p.toString().endsWith(".log")).count();
+                assertThat(segmentCount).isGreaterThanOrEqualTo(3L);
+            }
+
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(
+                    registry, false, null, null, FsyncMode.PARALLEL, policy, null)) {
+                RecoveryResult res = storage.recover("q.seg");
+                assertThat(res.nextQueueOffset()).isEqualTo(6L);
+                assertThat(res.liveMessages())
+                        .extracting(QueuedMessage::getMessageId)
+                        .containsExactly(1L, 3L, 4L, 6L);
+            }
         }
     }
 

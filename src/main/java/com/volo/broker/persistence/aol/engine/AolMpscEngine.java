@@ -4,6 +4,7 @@ import com.volo.broker.broker.message.QueuedMessage;
 import com.volo.broker.persistence.aol.api.WriteResult;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.io.AolFile;
+import com.volo.broker.persistence.aol.segment.QueueDataLog;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -33,16 +34,26 @@ public final class AolMpscEngine implements AolStorageEngine {
    
 
     public static final class QueueState {
+        private final QueueDataLog dataLog;
         private final AolFile dataFile;
         private final AolFile ackedFile;
         private long nextOffset;
 
+        public QueueState(QueueDataLog dataLog, AolFile ackedFile, long nextOffset) {
+            this.dataLog = Objects.requireNonNull(dataLog, "dataLog");
+            this.dataFile = null;
+            this.ackedFile = Objects.requireNonNull(ackedFile, "ackedFile");
+            this.nextOffset = nextOffset;
+        }
+
         public QueueState(AolFile dataFile, AolFile ackedFile, long nextOffset) {
+            this.dataLog = null;
             this.dataFile = Objects.requireNonNull(dataFile, "dataFile");
             this.ackedFile = Objects.requireNonNull(ackedFile, "ackedFile");
             this.nextOffset = nextOffset;
         }
 
+        public QueueDataLog dataLog() { return dataLog; }
         public AolFile dataFile() { return dataFile; }
         public AolFile ackedFile() { return ackedFile; }
         public long nextOffset() { return nextOffset; }
@@ -97,6 +108,12 @@ public final class AolMpscEngine implements AolStorageEngine {
         this.writerThread.setDaemon(true);
         this.queue.setConsumerThread(this.writerThread);
         this.writerThread.start();
+    }
+
+    @Override
+    public void registerQueue(String queuePath, QueueDataLog dataLog, AolFile ackedFile, long nextOffset) {
+        Objects.requireNonNull(queuePath, "queuePath");
+        queues.put(queuePath, new QueueState(dataLog, ackedFile, nextOffset));
     }
 
     @Override
@@ -302,8 +319,17 @@ public final class AolMpscEngine implements AolStorageEngine {
 
     private void processDataTask(AolTask.DataTask dt, QueueState state, BatchState batch) throws Exception {
         long offset = state.nextOffset++;
-        ByteBuffer encoded = codec.encode(dt.message(), offset);
-        long physPos = state.dataFile.write(encoded);
+        if (state.dataLog != null) {
+            QueueDataLog.SegmentWriteResult res = state.dataLog.append(dt.message(), offset);
+            if (res.sealedFile() != null) {
+                batch.dirtyFiles.add(res.sealedFile());
+            }
+            batch.dirtyFiles.add(res.writtenFile());
+            batch.pendingWrites.add(new PendingWrite(dt.future(), offset, res.physicalPosition()));
+            return;
+        }
+        ByteBuffer[] slices = codec.encodeSlices(dt.message(), offset);
+        long physPos = state.dataFile.write(slices);
         batch.dirtyFiles.add(state.dataFile);
         batch.pendingWrites.add(new PendingWrite(dt.future(), offset, physPos));
     }

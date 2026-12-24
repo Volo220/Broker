@@ -20,4 +20,14 @@ public final class Crc32cUtil {
         crc.update(buf.duplicate());
         return (int) crc.getValue();
     }
+
+    public static int compute(ByteBuffer... buffers) {
+        CRC32C crc = new CRC32C();
+        for (ByteBuffer buf : buffers) {
+            if (buf != null && buf.hasRemaining()) {
+                crc.update(buf.duplicate());
+            }
+        }
+        return (int) crc.getValue();
+    }
 }

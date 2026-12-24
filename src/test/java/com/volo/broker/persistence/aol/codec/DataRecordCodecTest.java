@@ -1,12 +1,21 @@
 package com.volo.broker.persistence.aol.codec;
 
 import com.volo.broker.broker.message.QueuedMessage;
+import com.volo.broker.buffer.NettyLeakExtension;
+import com.volo.broker.buffer.NettyPayloadAllocator;
+import com.volo.broker.buffer.Payload;
+import com.volo.broker.persistence.aol.io.AolFileChannel;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.util.Map;
 
 import static com.volo.broker.persistence.aol.codec.DataRecordCodec.CURRENT_VERSION;
@@ -14,6 +23,7 @@ import static com.volo.broker.persistence.aol.codec.DataRecordCodec.FIXED_BODY_S
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@ExtendWith(NettyLeakExtension.class)
 class DataRecordCodecTest {
 
     private DataRecordCodec codec;
@@ -249,6 +259,122 @@ class DataRecordCodecTest {
 
             assertThatThrownBy(() -> codec.decode(buf))
                     .isInstanceOf(CodecException.class);
+        }
+    }
+
+    // ======================================================================
+    // Streaming slices & off-heap AolFile decode
+    // ======================================================================
+
+    @Nested
+    @DisplayName("streaming encodeSlices and off-heap decode")
+    class StreamingOffHeap {
+
+        @TempDir
+        Path tempDir;
+
+        @Test
+        void encode_slices_and_decode_from_file_with_direct_payload_has_zero_leaks() throws IOException {
+            NettyPayloadAllocator allocator = new NettyPayloadAllocator(16);
+            DataRecordCodec offHeapCodec = new DataRecordCodec(allocator);
+
+            byte[] payloadBytes = new byte[1024];
+            for (int i = 0; i < payloadBytes.length; i++) {
+                payloadBytes[i] = (byte) (i & 0xFF);
+            }
+            Payload directPayload = allocator.allocateFrom(new ByteArrayInputStream(payloadBytes), payloadBytes.length);
+            QueuedMessage original = new QueuedMessage(
+                    77L, directPayload, Map.of("k", "v"), "stream.key",
+                    1_700_000_000_000L, true, 2, 0L);
+
+            Path file = tempDir.resolve("stream.log");
+            try (AolFileChannel ch = AolFileChannel.createNew(file)) {
+                ByteBuffer[] slices = offHeapCodec.encodeSlices(original, 12L);
+                assertThat(slices).hasSize(3);
+                long pos = ch.write(slices);
+                directPayload.release();
+
+                int recordLength = ch.read(pos, Integer.BYTES).getInt();
+                DecodedRecord decoded = offHeapCodec.decode(ch, pos, recordLength);
+                try {
+                    assertThat(decoded.queueOffset()).isEqualTo(12L);
+                    assertThat(decoded.message().getMessageId()).isEqualTo(77L);
+                    assertThat(decoded.message().getRoutingKey()).isEqualTo("stream.key");
+                    assertThat(decoded.message().getHeaders()).containsEntry("k", "v");
+                    assertThat(decoded.message().isRedelivered()).isTrue();
+                    assertThat(decoded.message().getDeliveryAttempt()).isEqualTo(2);
+                    assertThat(decoded.message().getPayload().toByteArray()).isEqualTo(payloadBytes);
+                    assertThat(decoded.message().getPayload().isReferenceCounted()).isTrue();
+                } finally {
+                    decoded.message().getPayload().release();
+                }
+            }
+
+            assertThat(allocator.liveBuffers()).isZero();
+            assertThat(allocator.usedDirectBytes()).isZero();
+        }
+
+        @Test
+        void encode_slices_with_empty_payload_returns_two_buffers() throws IOException {
+            QueuedMessage original = msg(1L, "empty.key", Map.of(), new byte[0], false, 0);
+            ByteBuffer[] slices = codec.encodeSlices(original, 0L);
+            assertThat(slices).hasSize(2);
+
+            Path file = tempDir.resolve("empty-slice.log");
+            try (AolFileChannel ch = AolFileChannel.createNew(file)) {
+                ch.write(slices);
+                int recordLength = ch.read(0, Integer.BYTES).getInt();
+                DecodedRecord decoded = codec.decode(ch, 0, recordLength);
+                assertThat(decoded.message().getPayload().isEmpty()).isTrue();
+                assertThat(decoded.message().getRoutingKey()).isEqualTo("empty.key");
+            }
+        }
+
+        @Test
+        void decode_from_file_releases_direct_payload_on_checksum_mismatch() throws IOException {
+            NettyPayloadAllocator allocator = new NettyPayloadAllocator(16);
+            DataRecordCodec offHeapCodec = new DataRecordCodec(allocator);
+
+            byte[] payloadBytes = new byte[512];
+            Payload directPayload = allocator.allocateFrom(new ByteArrayInputStream(payloadBytes), payloadBytes.length);
+            QueuedMessage original = new QueuedMessage(
+                    5L, directPayload, Map.of(), "rk", 1_700_000_000_000L, false, 0, 0L);
+
+            Path file = tempDir.resolve("corrupt.log");
+            try (AolFileChannel ch = AolFileChannel.createNew(file)) {
+                ch.write(offHeapCodec.encodeSlices(original, 0L));
+                directPayload.release();
+
+                int recordLength = ch.read(0, Integer.BYTES).getInt();
+                // Corrupt last payload byte before CRC
+                long size = ch.size();
+                byte[] bad = new byte[]{(byte) 0xAA};
+                java.nio.channels.FileChannel fc = java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.WRITE);
+                try (fc) {
+                    fc.write(ByteBuffer.wrap(bad), size - 5);
+                }
+
+                assertThatThrownBy(() -> offHeapCodec.decode(ch, 0, recordLength))
+                        .isInstanceOf(CodecException.ChecksumMismatchException.class);
+            }
+
+            assertThat(allocator.liveBuffers()).isZero();
+            assertThat(allocator.usedDirectBytes()).isZero();
+        }
+
+        @Test
+        void decode_from_file_with_empty_routing_key_and_headers_works() throws IOException {
+            QueuedMessage original = msg(9L, "", Map.of(), "abc".getBytes(), false, 0);
+            Path file = tempDir.resolve("no-var-meta.log");
+            try (AolFileChannel ch = AolFileChannel.createNew(file)) {
+                ch.write(codec.encodeSlices(original, 3L));
+                int recordLength = ch.read(0, Integer.BYTES).getInt();
+                DecodedRecord decoded = codec.decode(ch, 0, recordLength);
+                assertThat(decoded.queueOffset()).isEqualTo(3L);
+                assertThat(decoded.message().getRoutingKey()).isEmpty();
+                assertThat(decoded.message().getHeaders()).isEmpty();
+                assertThat(decoded.message().getPayload().toByteArray()).isEqualTo("abc".getBytes());
+            }
         }
     }
 

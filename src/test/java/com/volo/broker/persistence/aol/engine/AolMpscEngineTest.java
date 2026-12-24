@@ -305,7 +305,16 @@ class AolMpscEngineTest {
         }
 
         @Override public long write(ByteBuffer data) { return size.getAndAdd(data.remaining()); }
+        @Override public long write(ByteBuffer[] srcs) {
+            long total = 0;
+            for (ByteBuffer b : srcs) {
+                total += b.remaining();
+                b.position(b.limit());
+            }
+            return size.getAndAdd(total);
+        }
         @Override public ByteBuffer read(long position, int length) { return ByteBuffer.allocate(length); }
+        @Override public void read(long position, ByteBuffer dst) { dst.position(dst.limit()); }
         @Override public long size() { return size.get(); }
         @Override public void truncate(long newSize) { size.set(newSize); }
         @Override public Path path() { return Path.of("fake.log"); }

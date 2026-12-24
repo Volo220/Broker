@@ -3,6 +3,7 @@ package com.volo.broker.persistence.aol.engine;
 import com.volo.broker.broker.message.QueuedMessage;
 import com.volo.broker.persistence.aol.api.WriteResult;
 import com.volo.broker.persistence.aol.io.AolFile;
+import com.volo.broker.persistence.aol.segment.QueueDataLog;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -14,7 +15,12 @@ import java.util.concurrent.CompletableFuture;
 public interface AolStorageEngine extends Closeable {
 
     /**
-     * Registers or updates a queue's storage files and initial offset in the engine.
+     * Registers or updates a queue's segmented data log and ack file in the engine.
+     */
+    void registerQueue(String queuePath, QueueDataLog dataLog, AolFile ackedFile, long nextOffset);
+
+    /**
+     * Registers or updates a queue's single-file storage and initial offset in the engine.
      */
     void registerQueue(String queuePath, AolFile dataFile, AolFile ackedFile, long nextOffset);
 
