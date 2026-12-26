@@ -393,6 +393,85 @@ class AolMessageLogStorageTest {
                         .containsExactly(1L, 3L, 4L, 6L);
             }
         }
+
+        @Test
+        void state_journal_creates_state_segment_without_acked_bin_and_supports_drop() throws IOException {
+            var registry = new com.volo.broker.persistence.aol.metadata.QueueStorageRegistry(tempDir);
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, true)) {
+                storage.append("q.state", msg(1, "a"));
+                storage.append("q.state", msg(2, "b"));
+                storage.append("q.state", msg(3, "c"));
+                storage.acknowledge("q.state", 0L);
+                storage.drop("q.state", 1L);
+            }
+
+            Path stateDir = tempDir.resolve("queues").resolve("00000001").resolve("state");
+            assertThat(Files.exists(stateDir.resolve("acked.bin"))).isFalse();
+            assertThat(Files.exists(stateDir.resolve("00000000000000000000.state"))).isTrue();
+
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, true)) {
+                RecoveryResult res = storage.recover("q.state");
+                assertThat(res.nextQueueOffset()).isEqualTo(3L);
+                assertThat(res.liveMessages())
+                        .extracting(QueuedMessage::getMessageId)
+                        .containsExactly(3L);
+            }
+        }
+
+        @Test
+        void empty_sealed_data_segment_is_deleted_after_ack_and_next_offset_survives_restart() throws IOException {
+            var registry = new com.volo.broker.persistence.aol.metadata.QueueStorageRegistry(tempDir);
+            var policy = new com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy(256L, 4096);
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(
+                    registry, true, null, null, FsyncMode.PARALLEL, policy, null)) {
+                for (int i = 0; i < 4; i++) {
+                    storage.append("q.reclaim", msg(i + 1, "p-" + "x".repeat(120) + "-" + i));
+                }
+                // Ack all messages in the earlier sealed segments (0, 1, 2); keep offset 3 in active segment
+                storage.acknowledge("q.reclaim", 0L);
+                storage.acknowledge("q.reclaim", 1L);
+                storage.acknowledge("q.reclaim", 2L);
+            }
+
+            Path dataDir = tempDir.resolve("queues").resolve("00000001").resolve("data");
+            assertThat(Files.exists(dataDir.resolve("00000000000000000000.log"))).isFalse();
+            assertThat(Files.exists(dataDir.resolve("00000000000000000001.log"))).isFalse();
+            assertThat(Files.exists(dataDir.resolve("00000000000000000002.log"))).isFalse();
+            assertThat(Files.exists(dataDir.resolve("00000000000000000003.log"))).isTrue();
+
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(
+                    registry, true, null, null, FsyncMode.PARALLEL, policy, null)) {
+                RecoveryResult res = storage.recover("q.reclaim");
+                assertThat(res.nextQueueOffset()).isEqualTo(4L);
+                assertThat(res.liveMessages())
+                        .extracting(QueuedMessage::getMessageId)
+                        .containsExactly(4L);
+
+                WriteResult r4 = storage.append("q.reclaim", msg(5, "after-restart"));
+                assertThat(r4.queueOffset()).isEqualTo(4L);
+            }
+        }
+
+        @Test
+        void corrupt_tail_in_active_state_segment_is_truncated_preserving_valid_acks() throws IOException {
+            var registry = new com.volo.broker.persistence.aol.metadata.QueueStorageRegistry(tempDir);
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, true)) {
+                storage.append("q.statecorrupt", msg(1, "a"));
+                storage.append("q.statecorrupt", msg(2, "b"));
+                storage.acknowledge("q.statecorrupt", 0L);
+            }
+
+            Path stateFile = tempDir.resolve("queues").resolve("00000001").resolve("state")
+                    .resolve("00000000000000000000.state");
+            Files.write(stateFile, new byte[]{0x00, 0x00, 0x00, 0x20, 0x01, 0x01, 0x7F}, StandardOpenOption.APPEND);
+
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, true)) {
+                RecoveryResult res = storage.recover("q.statecorrupt");
+                assertThat(res.liveMessages())
+                        .extracting(QueuedMessage::getMessageId)
+                        .containsExactly(2L);
+            }
+        }
     }
 
     // ======================================================================

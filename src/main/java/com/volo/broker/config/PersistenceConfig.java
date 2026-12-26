@@ -18,6 +18,7 @@ import com.volo.broker.persistence.aol.engine.BatchConfig;
 import com.volo.broker.persistence.aol.engine.FsyncMode;
 import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy;
+import com.volo.broker.persistence.aol.state.StateJournalRolloverPolicy;
 import com.volo.broker.persistence.aol.store.AolMessageLogStorage;
 
 @Configuration 
@@ -47,9 +48,17 @@ public class PersistenceConfig {
     @Value("${broker.aol.max-message-bytes:67108864}")
     private int maxMessageBytes;
 
+    @Value("${broker.aol.state-segment-target-bytes:16777216}")
+    private long stateSegmentTargetBytes;
+
     @Bean
     public SegmentRolloverPolicy segmentRolloverPolicy() {
         return new SegmentRolloverPolicy(segmentTargetBytes, maxMessageBytes);
+    }
+
+    @Bean
+    public StateJournalRolloverPolicy stateJournalRolloverPolicy() {
+        return new StateJournalRolloverPolicy(stateSegmentTargetBytes);
     }
 
     @Bean
@@ -78,10 +87,12 @@ public class PersistenceConfig {
             @Qualifier("batchConfig") BatchConfig batchConfig,
             @Qualifier("ackBatchConfig") BatchConfig ackBatchConfig,
             SegmentRolloverPolicy rolloverPolicy,
+            StateJournalRolloverPolicy stateRolloverPolicy,
             PayloadAllocator payloadAllocator
     ) throws IOException {
         return new AolMessageLogStorage(
-                registry, syncAck, batchConfig, ackBatchConfig, FsyncMode.PARALLEL, rolloverPolicy, payloadAllocator);
+                registry, syncAck, batchConfig, ackBatchConfig, FsyncMode.PARALLEL,
+                rolloverPolicy, stateRolloverPolicy, payloadAllocator);
     }
 
     @Bean(destroyMethod = "close")

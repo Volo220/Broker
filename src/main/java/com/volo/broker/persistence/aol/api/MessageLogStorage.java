@@ -31,6 +31,17 @@ public interface MessageLogStorage extends Closeable {
     void acknowledge(String queuePath, long queueOffset) throws IOException;
 
     /**
+     * Records a terminal DROP event (e.g., dead-letter / expired / discarded) for the specified offset.
+     *
+     * @param queuePath   logical queue path
+     * @param queueOffset monotonic queue offset being dropped
+     * @throws IOException if a physical I/O error occurs
+     */
+    default void drop(String queuePath, long queueOffset) throws IOException {
+        acknowledge(queuePath, queueOffset);
+    }
+
+    /**
      * Recovers all unacknowledged (live) messages for the specified queue.
      *
      * @param queuePath logical queue path

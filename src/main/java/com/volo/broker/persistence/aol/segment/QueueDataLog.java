@@ -15,6 +15,9 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.NavigableMap;
 import java.util.Objects;
@@ -32,6 +35,8 @@ public final class QueueDataLog implements Closeable {
     public record SegmentWriteResult(
             long queueOffset,
             long physicalPosition,
+            long segmentBaseOffset,
+            List<Long> sealedBaseOffsets,
             AolFile writtenFile,
             @Nullable AolFile sealedFile
     ) {}
@@ -85,14 +90,18 @@ public final class QueueDataLog implements Closeable {
         }
 
         AolFile sealedFile = null;
+        List<Long> sealedBaseOffsets = List.of();
         if (activeSegment == null) {
             openNewActiveSegment(queueOffset);
         } else if (shouldRollBeforeWrite(activeSegment, encodedSize)) {
+            sealedBaseOffsets = new ArrayList<>(2);
+            sealedBaseOffsets.add(activeSegment.baseOffset());
             sealedFile = sealActiveSegment();
             openNewActiveSegment(queueOffset);
         }
 
         DataSegment target = activeSegment;
+        long targetBaseOffset = target.baseOffset();
         ByteBuffer[] slices = codec.encodeSlices(message, queueOffset);
         long physicalPos = target.append(slices, queueOffset);
         if (queueOffset >= nextOffset) {
@@ -101,9 +110,34 @@ public final class QueueDataLog implements Closeable {
 
         // Oversized message gets its own isolated segment, immediately sealed.
         if (target.size() - SegmentHeader.SIZE > policy.targetSegmentBytes()) {
+            if (sealedBaseOffsets.isEmpty()) {
+                sealedBaseOffsets = List.of(targetBaseOffset);
+            } else {
+                sealedBaseOffsets.add(targetBaseOffset);
+            }
             sealedFile = sealActiveSegment();
         }
-        return new SegmentWriteResult(queueOffset, physicalPos, target.file(), sealedFile);
+        return new SegmentWriteResult(queueOffset, physicalPos, targetBaseOffset, sealedBaseOffsets, target.file(), sealedFile);
+    }
+
+    public Collection<DataSegment> segments() {
+        return Collections.unmodifiableCollection(segments.values());
+    }
+
+    public long lastSegmentBaseOffset() {
+        return segments.isEmpty() ? -1L : segments.lastKey();
+    }
+
+    public boolean deleteSegment(long baseOffset) throws IOException {
+        DataSegment segment = segments.get(baseOffset);
+        if (segment == null || !segment.isSealed() || baseOffset == segments.lastKey()) {
+            return false;
+        }
+        segments.remove(baseOffset);
+        segment.close();
+        boolean deleted = Files.deleteIfExists(segment.path());
+        log.info("Reclaimed empty sealed data segment '{}' (deleted={})", segment.path(), deleted);
+        return deleted;
     }
 
     public void scanAll(Consumer<DecodedRecord> visitor) throws IOException {

@@ -126,6 +126,26 @@ class QueueDataLogTest {
         }
     }
 
+    @Test
+    @DisplayName("deleteSegment removes sealed non-last segment and refuses to delete active or last segment")
+    void delete_segment_enforces_safety_rules() throws IOException {
+        SegmentRolloverPolicy policy = new SegmentRolloverPolicy(512L, 4096);
+        try (QueueDataLog log = QueueDataLog.open(dataDir, policy, codec, tailValidator)) {
+            log.append(msg(1, 130), 0L);
+            log.append(msg(2, 130), 1L);
+            log.append(msg(3, 130), 2L); // rolls to segment 2; segment 0 is sealed
+
+            assertThat(log.lastSegmentBaseOffset()).isEqualTo(2L);
+            assertThat(log.deleteSegment(2L)).isFalse(); // active / last segment protected
+            assertThat(log.deleteSegment(99L)).isFalse(); // nonexistent
+            assertThat(log.deleteSegment(0L)).isTrue(); // sealed non-last segment deleted
+
+            assertThat(Files.exists(dataDir.resolve("00000000000000000000.log"))).isFalse();
+            assertThat(Files.exists(dataDir.resolve("00000000000000000002.log"))).isTrue();
+            assertThat(log.segmentCount()).isEqualTo(1);
+        }
+    }
+
     private List<Long> listSegmentNames() throws IOException {
         if (!Files.exists(dataDir)) {
             return List.of();

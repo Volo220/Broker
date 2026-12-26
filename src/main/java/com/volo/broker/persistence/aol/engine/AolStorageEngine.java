@@ -4,6 +4,8 @@ import com.volo.broker.broker.message.QueuedMessage;
 import com.volo.broker.persistence.aol.api.WriteResult;
 import com.volo.broker.persistence.aol.io.AolFile;
 import com.volo.broker.persistence.aol.segment.QueueDataLog;
+import com.volo.broker.persistence.aol.state.QueueSegmentStateTracker;
+import com.volo.broker.persistence.aol.state.QueueStateJournal;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -13,6 +15,17 @@ import java.util.concurrent.CompletableFuture;
  * Common abstraction for batched single-writer AOL storage engines (e.g. MPSC).
  */
 public interface AolStorageEngine extends Closeable {
+
+    /**
+     * Registers or updates a queue's segmented data log, framed state journal, and bitmap state tracker.
+     */
+    void registerQueue(
+            String queuePath,
+            QueueDataLog dataLog,
+            QueueStateJournal stateJournal,
+            QueueSegmentStateTracker stateTracker,
+            long nextOffset
+    );
 
     /**
      * Registers or updates a queue's segmented data log and ack file in the engine.
@@ -66,6 +79,13 @@ public interface AolStorageEngine extends Closeable {
      * Submits an acknowledgment to be persisted. Returns a future completed once durable.
      */
     CompletableFuture<Void> acknowledge(String queuePath, long queueOffset);
+
+    /**
+     * Submits a DROP transition to be persisted. Returns a future completed once durable.
+     */
+    default CompletableFuture<Void> drop(String queuePath, long queueOffset) {
+        return acknowledge(queuePath, queueOffset);
+    }
 
     /**
      * Returns total number of physical file force() calls performed by this engine.
