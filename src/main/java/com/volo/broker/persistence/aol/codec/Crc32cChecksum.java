@@ -3,17 +3,18 @@ package com.volo.broker.persistence.aol.codec;
 import java.nio.ByteBuffer;
 import java.util.zip.CRC32C;
 
+/**
+ * Computes CRC32C checksums over byte arrays and {@link ByteBuffer} slices.
+ */
+public final class Crc32cChecksum {
 
-public final class Crc32cUtil {
-
-    private Crc32cUtil() {}
+    private Crc32cChecksum() {}
 
     public static int compute(byte[] buf, int offset, int length) {
         CRC32C crc = new CRC32C();
         crc.update(buf, offset, length);
         return (int) crc.getValue();
     }
-
 
     public static int compute(ByteBuffer buf) {
         CRC32C crc = new CRC32C();

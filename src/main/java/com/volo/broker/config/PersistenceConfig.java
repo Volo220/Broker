@@ -16,10 +16,12 @@ import com.volo.broker.persistence.QueueMetadataStore;
 import com.volo.broker.persistence.aol.api.MessageLogStorage;
 import com.volo.broker.persistence.aol.engine.BatchConfig;
 import com.volo.broker.persistence.aol.engine.FsyncMode;
+import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
 import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy;
 import com.volo.broker.persistence.aol.state.StateJournalRolloverPolicy;
 import com.volo.broker.persistence.aol.store.AolMessageLogStorage;
+import com.volo.broker.persistence.aol.store.AolStorageOptions;
 
 @Configuration 
 public class PersistenceConfig {
@@ -50,6 +52,14 @@ public class PersistenceConfig {
 
     @Value("${broker.aol.state-segment-target-bytes:16777216}")
     private long stateSegmentTargetBytes;
+
+    @Value("${broker.aol.index-interval-records:64}")
+    private int indexIntervalRecords;
+
+    @Bean
+    public SparseIndexPolicy sparseIndexPolicy() {
+        return new SparseIndexPolicy(indexIntervalRecords);
+    }
 
     @Bean
     public SegmentRolloverPolicy segmentRolloverPolicy() {
@@ -88,11 +98,13 @@ public class PersistenceConfig {
             @Qualifier("ackBatchConfig") BatchConfig ackBatchConfig,
             SegmentRolloverPolicy rolloverPolicy,
             StateJournalRolloverPolicy stateRolloverPolicy,
+            SparseIndexPolicy sparseIndexPolicy,
             PayloadAllocator payloadAllocator
     ) throws IOException {
-        return new AolMessageLogStorage(
-                registry, syncAck, batchConfig, ackBatchConfig, FsyncMode.PARALLEL,
-                rolloverPolicy, stateRolloverPolicy, payloadAllocator);
+        AolStorageOptions options = new AolStorageOptions(
+                syncAck, batchConfig, ackBatchConfig, FsyncMode.PARALLEL,
+                rolloverPolicy, stateRolloverPolicy, payloadAllocator, sparseIndexPolicy);
+        return new AolMessageLogStorage(registry, options);
     }
 
     @Bean(destroyMethod = "close")

@@ -3,6 +3,7 @@ package com.volo.broker.persistence.aol.store;
 import com.volo.broker.broker.message.QueuedMessage;
 import com.volo.broker.persistence.aol.api.RecoveryResult;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
+import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
 import com.volo.broker.persistence.aol.io.SegmentTailValidator;
 import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.aol.segment.DataSegment;
@@ -40,6 +41,7 @@ final class QueueLogRecovery {
 
     private final QueueStorageRegistry registry;
     private final SegmentRolloverPolicy dataPolicy;
+    private final SparseIndexPolicy indexPolicy;
     private final StateJournalRolloverPolicy statePolicy;
     private final DataRecordCodec dataCodec;
     private final SegmentTailValidator dataTailValidator;
@@ -49,6 +51,7 @@ final class QueueLogRecovery {
     QueueLogRecovery(
             QueueStorageRegistry registry,
             SegmentRolloverPolicy dataPolicy,
+            SparseIndexPolicy indexPolicy,
             StateJournalRolloverPolicy statePolicy,
             DataRecordCodec dataCodec,
             SegmentTailValidator dataTailValidator,
@@ -57,6 +60,7 @@ final class QueueLogRecovery {
     ) {
         this.registry = registry;
         this.dataPolicy = dataPolicy;
+        this.indexPolicy = indexPolicy;
         this.statePolicy = statePolicy;
         this.dataCodec = dataCodec;
         this.dataTailValidator = dataTailValidator;
@@ -72,7 +76,8 @@ final class QueueLogRecovery {
         }
 
         registry.ensureQueueDirectories(queueId);
-        QueueDataLog dataLog = QueueDataLog.open(dataDir, dataPolicy, dataCodec, dataTailValidator);
+        QueueDataLog dataLog = QueueDataLog.open(
+                dataDir, registry.indexDir(queueId), dataPolicy, indexPolicy, dataCodec, dataTailValidator);
         if (dataLog.isEmpty()) {
             dataLog.close();
             log.info("No data segments for queue '{}' (id={}) — starting fresh.", queuePath, queueId);

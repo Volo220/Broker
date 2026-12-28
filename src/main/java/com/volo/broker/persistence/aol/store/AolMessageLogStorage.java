@@ -1,7 +1,6 @@
 package com.volo.broker.persistence.aol.store;
 
 import com.volo.broker.broker.message.QueuedMessage;
-import com.volo.broker.buffer.PayloadAllocator;
 import com.volo.broker.persistence.aol.api.MessageLogStorage;
 import com.volo.broker.persistence.aol.api.RecoveryResult;
 import com.volo.broker.persistence.aol.api.WriteResult;
@@ -12,8 +11,6 @@ import com.volo.broker.persistence.aol.engine.BatchConfig;
 import com.volo.broker.persistence.aol.engine.FsyncMode;
 import com.volo.broker.persistence.aol.io.SegmentTailValidator;
 import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
-import com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy;
-import com.volo.broker.persistence.aol.state.StateJournalRolloverPolicy;
 import com.volo.broker.persistence.aol.state.StateRecordCodec;
 import com.volo.broker.persistence.aol.state.StateTailValidator;
 import org.slf4j.Logger;
@@ -31,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
- * Append-Only Log (AOL) facade implementing {@link MessageLogStorage} over {@link AolMpscEngine}.
+ * AOL facade implementing {@link MessageLogStorage} over {@link AolMpscEngine}.
  */
 public final class AolMessageLogStorage implements MessageLogStorage {
 
@@ -47,25 +44,15 @@ public final class AolMessageLogStorage implements MessageLogStorage {
     private final AolMpscEngine mpscEngine;
     private final ConcurrentHashMap<String, QueueLogHandle> openHandles = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final Thread shutdownHook;
+    private final StorageShutdownHook shutdownHook;
     private volatile boolean syncAck;
 
-    public AolMessageLogStorage(Path baseDir) throws IOException { this(new QueueStorageRegistry(baseDir), AolStorageOptions.defaults()); }
-    public AolMessageLogStorage(Path baseDir, boolean syncAck) throws IOException { this(new QueueStorageRegistry(baseDir), AolStorageOptions.withSyncAck(syncAck)); }
-    public AolMessageLogStorage(Path baseDir, FsyncMode fsyncMode) throws IOException { this(new QueueStorageRegistry(baseDir), new AolStorageOptions(false, null, null, fsyncMode, null, null, null)); }
-    public AolMessageLogStorage(Path baseDir, boolean syncAck, FsyncMode fsyncMode) throws IOException { this(new QueueStorageRegistry(baseDir), new AolStorageOptions(syncAck, null, null, fsyncMode, null, null, null)); }
-    public AolMessageLogStorage(Path baseDir, boolean syncAck, BatchConfig batchConfig, BatchConfig ackBatchConfig, FsyncMode fsyncMode) throws IOException {
-        this(new QueueStorageRegistry(baseDir), new AolStorageOptions(syncAck, batchConfig, ackBatchConfig, fsyncMode, null, null, null));
+    public AolMessageLogStorage(Path baseDir) throws IOException {
+        this(new QueueStorageRegistry(baseDir), AolStorageOptions.defaults());
     }
-    public AolMessageLogStorage(QueueStorageRegistry registry, boolean syncAck) throws IOException { this(registry, AolStorageOptions.withSyncAck(syncAck)); }
-    public AolMessageLogStorage(QueueStorageRegistry registry, boolean syncAck, BatchConfig batchConfig, BatchConfig ackBatchConfig, FsyncMode fsyncMode) throws IOException {
-        this(registry, new AolStorageOptions(syncAck, batchConfig, ackBatchConfig, fsyncMode, null, null, null));
-    }
-    public AolMessageLogStorage(QueueStorageRegistry registry, boolean syncAck, BatchConfig batchConfig, BatchConfig ackBatchConfig, FsyncMode fsyncMode, SegmentRolloverPolicy rolloverPolicy, PayloadAllocator payloadAllocator) throws IOException {
-        this(registry, new AolStorageOptions(syncAck, batchConfig, ackBatchConfig, fsyncMode, rolloverPolicy, null, payloadAllocator));
-    }
-    public AolMessageLogStorage(QueueStorageRegistry registry, boolean syncAck, BatchConfig batchConfig, BatchConfig ackBatchConfig, FsyncMode fsyncMode, SegmentRolloverPolicy rolloverPolicy, StateJournalRolloverPolicy stateRolloverPolicy, PayloadAllocator payloadAllocator) throws IOException {
-        this(registry, new AolStorageOptions(syncAck, batchConfig, ackBatchConfig, fsyncMode, rolloverPolicy, stateRolloverPolicy, payloadAllocator));
+
+    public AolMessageLogStorage(Path baseDir, AolStorageOptions options) throws IOException {
+        this(new QueueStorageRegistry(baseDir), options);
     }
 
     public AolMessageLogStorage(QueueStorageRegistry registry, AolStorageOptions options) throws IOException {
@@ -76,12 +63,12 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         this.stateCodec = new StateRecordCodec();
         this.stateTailValidator = new StateTailValidator(stateCodec);
         this.recovery = new QueueLogRecovery(
-                registry, options.dataRolloverPolicy(), options.stateRolloverPolicy(),
-                codec, tailValidator, stateCodec, stateTailValidator);
+                registry, options.dataRolloverPolicy(), options.sparseIndexPolicy(),
+                options.stateRolloverPolicy(), codec, tailValidator, stateCodec, stateTailValidator);
         this.mpscEngine = new AolMpscEngine(
                 codec, options.dataBatchConfig(), options.ackBatchConfig(), options.fsyncMode());
         this.syncAck = options.syncAck();
-        this.shutdownHook = registerShutdownHook();
+        this.shutdownHook = StorageShutdownHook.register(this);
     }
 
     public void setFsyncMode(FsyncMode mode) { mpscEngine.setFsyncMode(mode); }
@@ -167,9 +154,9 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        removeShutdownHookQuietly();
+        shutdownHook.unregisterQuietly();
         IOException firstError = closeEngineAndHandles();
-        logShutdownStats();
+        StorageShutdownHook.logFsyncStats(getDataForceCount(), getAckForceCount());
         openHandles.clear();
         if (firstError != null) {
             throw firstError;
@@ -203,8 +190,8 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         long queueId = registry.getOrAllocateId(queuePath);
         registry.ensureQueueDirectories(queueId);
         QueueLogHandle.OpenedQueue opened = QueueLogHandle.openForWrite(
-                registry.dataDir(queueId), registry.stateDir(queueId),
-                options.dataRolloverPolicy(), options.stateRolloverPolicy(),
+                registry.dataDir(queueId), registry.indexDir(queueId), registry.stateDir(queueId),
+                options.dataRolloverPolicy(), options.sparseIndexPolicy(), options.stateRolloverPolicy(),
                 codec, tailValidator, stateCodec, stateTailValidator);
         openHandles.put(queuePath, opened.handle());
         mpscEngine.registerQueue(queuePath, opened.handle().dataLog(), opened.handle().stateJournal(),
@@ -226,46 +213,12 @@ public final class AolMessageLogStorage implements MessageLogStorage {
                 entry.getValue().close();
             } catch (IOException e) {
                 log.warn("Error closing files for queue '{}': {}", entry.getKey(), e.getMessage());
-                if (firstError == null) firstError = e;
+                if (firstError == null) {
+                    firstError = e;
+                }
             }
         }
         return firstError;
-    }
-
-    private void logShutdownStats() {
-        long dataForces = getDataForceCount();
-        long ackForces = getAckForceCount();
-        log.info("""
-
-                =======================================================
-                [AOL Storage Shutdown] Fsync Statistics:
-                  - Message data forces (segments)      : {}
-                  - State journal forces (state/*.state): {}
-                  - Total fsync force() calls           : {}
-                =======================================================""",
-                dataForces, ackForces, dataForces + ackForces);
-    }
-
-    private Thread registerShutdownHook() {
-        Thread hook = new Thread(() -> {
-            try {
-                close();
-            } catch (IOException e) {
-                log.error("Error during AOL storage shutdown hook: {}", e.getMessage(), e);
-            }
-        }, "aol-storage-shutdown-hook");
-        try {
-            Runtime.getRuntime().addShutdownHook(hook);
-        } catch (IllegalStateException ignored) {
-        }
-        return hook;
-    }
-
-    private void removeShutdownHookQuietly() {
-        try {
-            Runtime.getRuntime().removeShutdownHook(shutdownHook);
-        } catch (IllegalStateException ignored) {
-        }
     }
 
     private static IOException unwrapIoException(String opName, CompletionException ce) {

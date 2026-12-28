@@ -33,7 +33,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void offsets_are_assigned_monotonically_starting_from_zero() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 WriteResult r0 = storage.append("q", msg(1, "A"));
                 WriteResult r1 = storage.append("q", msg(2, "B"));
                 WriteResult r2 = storage.append("q", msg(3, "C"));
@@ -46,7 +46,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void physical_positions_are_strictly_increasing() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 WriteResult r0 = storage.append("q", msg(1, "hello"));
                 WriteResult r1 = storage.append("q", msg(2, "world"));
 
@@ -65,7 +65,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void empty_queue_returns_empty_recovered_state() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 RecoveryResult state = storage.recover("no.such.queue");
 
                 assertThat(state.isEmpty()).isTrue();
@@ -75,13 +75,13 @@ class AolMessageLogStorageTest {
 
         @Test
         void all_unacked_messages_are_returned_as_redelivered_after_restart() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 storage.append("q.orders", msg(10, "A"));
                 storage.append("q.orders", msg(11, "B"));
                 storage.append("q.orders", msg(12, "C"));
             }
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 RecoveryResult state = storage.recover("q.orders");
 
                 assertThat(state.liveMessages()).hasSize(3);
@@ -92,7 +92,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void acknowledged_messages_are_excluded_from_recovery() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 WriteResult r0 = storage.append("q", msg(1, "A")); // offset 0
                 storage.append("q", msg(2, "B"));                  // offset 1
                 WriteResult r2 = storage.append("q", msg(3, "C")); // offset 2
@@ -102,7 +102,7 @@ class AolMessageLogStorageTest {
                 storage.acknowledge("q", r2.queueOffset()); // ack 2
             }
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 RecoveryResult state = storage.recover("q");
 
                 assertThat(state.liveMessages()).hasSize(2);
@@ -115,7 +115,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void next_queue_offset_is_preserved_when_all_messages_are_acknowledged() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 WriteResult r0 = storage.append("q", msg(1, "A"));
                 WriteResult r1 = storage.append("q", msg(2, "B"));
 
@@ -123,7 +123,7 @@ class AolMessageLogStorageTest {
                 storage.acknowledge("q", r1.queueOffset());
             }
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 RecoveryResult state = storage.recover("q");
 
                 assertThat(state.liveMessages()).isEmpty();
@@ -133,12 +133,12 @@ class AolMessageLogStorageTest {
 
         @Test
         void recovery_after_restart_preserves_monotonic_offset_continuity() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 storage.append("q", msg(1, "first"));
                 storage.append("q", msg(2, "second"));
             }
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 RecoveryResult state = storage.recover("q");
                 assertThat(state.nextQueueOffset()).isEqualTo(2L);
 
@@ -159,7 +159,7 @@ class AolMessageLogStorageTest {
         @Test
         void corrupt_trailing_bytes_are_truncated_and_valid_prefix_is_recovered()
                 throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 storage.append("q.corrupt", msg(1, "good-1"));
                 storage.append("q.corrupt", msg(2, "good-2"));
             }
@@ -172,7 +172,7 @@ class AolMessageLogStorageTest {
             byte[] garbage = new byte[]{0x00, 0x00, 0x00, 0x20, 0x7F, 0x7F, 0x7F, 0x7F};
             Files.write(dataLog, garbage, StandardOpenOption.APPEND);
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 RecoveryResult state = storage.recover("q.corrupt");
 
                 assertThat(state.liveMessages()).hasSize(2);
@@ -194,7 +194,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void independent_queues_have_independent_offset_sequences() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 WriteResult q1_r0 = storage.append("q1", msg(1, "A"));
                 WriteResult q2_r0 = storage.append("q2", msg(2, "B"));
 
@@ -205,14 +205,14 @@ class AolMessageLogStorageTest {
 
         @Test
         void acks_on_one_queue_do_not_affect_another() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 WriteResult rA = storage.append("qA", msg(1, "A"));
                 storage.append("qB", msg(2, "B"));
 
                 storage.acknowledge("qA", rA.queueOffset());
             }
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 RecoveryResult stateA = storage.recover("qA");
                 RecoveryResult stateB = storage.recover("qB");
 
@@ -224,7 +224,7 @@ class AolMessageLogStorageTest {
         @Test
         void hierarchical_and_dotted_queue_paths_create_isolated_directories()
                 throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 storage.append("finance.payments", msg(1, "pay"));
                 storage.append("finance/invoices", msg(2, "inv"));
             }
@@ -234,7 +234,7 @@ class AolMessageLogStorageTest {
             assertThat(Files.isDirectory(queuesRoot.resolve("00000002"))).isTrue();
             assertThat(Files.exists(tempDir.resolve("broker.meta"))).isTrue();
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 assertThat(storage.recover("finance.payments").liveMessages()).hasSize(1);
                 assertThat(storage.recover("finance/invoices").liveMessages()).hasSize(1);
             }
@@ -251,7 +251,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void deleteQueue_removesQueueDirectoryAndRegistryEntry() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 storage.append("orders.del", msg(1, "A"));
                 Path queueDir = tempDir.resolve("queues").resolve("00000001");
                 assertThat(Files.isDirectory(queueDir)).isTrue();
@@ -273,7 +273,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void deleteQueue_unknownQueueDoesNotThrow() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 storage.deleteQueue("does.not.exist");
             }
         }
@@ -289,7 +289,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void parallel_fsync_mode_appends_and_recovers_correctly() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false, FsyncMode.PARALLEL)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, AolStorageOptions.defaults().withFsyncMode(FsyncMode.PARALLEL))) {
                 assertThat(storage.getFsyncMode()).isEqualTo(com.volo.broker.persistence.aol.engine.FsyncMode.PARALLEL);
 
                 storage.append("q.par", msg(1, "msg1"));
@@ -297,7 +297,7 @@ class AolMessageLogStorageTest {
                 storage.acknowledge("q.par", 0L);
             }
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false, FsyncMode.PARALLEL)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, AolStorageOptions.defaults().withFsyncMode(FsyncMode.PARALLEL))) {
                 RecoveryResult res = storage.recover("q.par");
                 assertThat(res.liveMessages()).hasSize(1);
                 assertThat(res.liveMessages().get(0).getMessageId()).isEqualTo(2L);
@@ -306,7 +306,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void dynamic_switching_between_sequential_and_parallel_fsync() throws IOException {
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false, FsyncMode.SEQUENTIAL)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, AolStorageOptions.defaults().withFsyncMode(FsyncMode.SEQUENTIAL))) {
                 assertThat(storage.getFsyncMode()).isEqualTo(com.volo.broker.persistence.aol.engine.FsyncMode.SEQUENTIAL);
 
                 storage.append("q.dyn", msg(1, "first"));
@@ -320,7 +320,7 @@ class AolMessageLogStorageTest {
                 storage.append("q.dyn", msg(3, "third"));
             }
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, false)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(tempDir)) {
                 RecoveryResult res = storage.recover("q.dyn");
                 assertThat(res.liveMessages()).hasSize(3);
             }
@@ -330,8 +330,7 @@ class AolMessageLogStorageTest {
         void mpsc_engine_mode_appends_and_recovers_correctly() throws IOException {
             try (AolMessageLogStorage storage = new AolMessageLogStorage(
                     tempDir,
-                    false,
-                    FsyncMode.PARALLEL)) {
+                    AolStorageOptions.defaults().withFsyncMode(FsyncMode.PARALLEL))) {
                 assertThat(storage.getFsyncMode()).isEqualTo(com.volo.broker.persistence.aol.engine.FsyncMode.PARALLEL);
                 assertThat(storage.getMpscEngine()).isNotNull();
 
@@ -342,8 +341,7 @@ class AolMessageLogStorageTest {
 
             try (AolMessageLogStorage storage = new AolMessageLogStorage(
                     tempDir,
-                    false,
-                    FsyncMode.PARALLEL)) {
+                    AolStorageOptions.defaults().withFsyncMode(FsyncMode.PARALLEL))) {
                 RecoveryResult res = storage.recover("q.mpsc");
                 assertThat(res.liveMessages()).hasSize(1);
                 assertThat(res.liveMessages().get(0).getMessageId()).isEqualTo(2L);
@@ -352,7 +350,7 @@ class AolMessageLogStorageTest {
 
         @Test
         void fsync_statistics_track_data_and_ack_forces_separately() throws IOException {
-            AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, true);
+            AolMessageLogStorage storage = new AolMessageLogStorage(tempDir, AolStorageOptions.defaults().withSyncAck(true));
             storage.append("q.stats", msg(1, "data1"));
             storage.acknowledge("q.stats", 0L);
 
@@ -370,7 +368,7 @@ class AolMessageLogStorageTest {
             var registry = new com.volo.broker.persistence.aol.metadata.QueueStorageRegistry(tempDir);
             var policy = new com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy(256L, 4096);
             try (AolMessageLogStorage storage = new AolMessageLogStorage(
-                    registry, false, null, null, FsyncMode.PARALLEL, policy, null)) {
+                    registry, AolStorageOptions.defaults().withDataRolloverPolicy(policy))) {
                 for (int i = 0; i < 6; i++) {
                     storage.append("q.seg", msg(i + 1, "payload-" + "x".repeat(80) + "-" + i));
                 }
@@ -385,7 +383,7 @@ class AolMessageLogStorageTest {
             }
 
             try (AolMessageLogStorage storage = new AolMessageLogStorage(
-                    registry, false, null, null, FsyncMode.PARALLEL, policy, null)) {
+                    registry, AolStorageOptions.defaults().withDataRolloverPolicy(policy))) {
                 RecoveryResult res = storage.recover("q.seg");
                 assertThat(res.nextQueueOffset()).isEqualTo(6L);
                 assertThat(res.liveMessages())
@@ -397,7 +395,7 @@ class AolMessageLogStorageTest {
         @Test
         void state_journal_creates_state_segment_without_acked_bin_and_supports_drop() throws IOException {
             var registry = new com.volo.broker.persistence.aol.metadata.QueueStorageRegistry(tempDir);
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, true)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, AolStorageOptions.defaults().withSyncAck(true))) {
                 storage.append("q.state", msg(1, "a"));
                 storage.append("q.state", msg(2, "b"));
                 storage.append("q.state", msg(3, "c"));
@@ -409,7 +407,7 @@ class AolMessageLogStorageTest {
             assertThat(Files.exists(stateDir.resolve("acked.bin"))).isFalse();
             assertThat(Files.exists(stateDir.resolve("00000000000000000000.state"))).isTrue();
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, true)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, AolStorageOptions.defaults().withSyncAck(true))) {
                 RecoveryResult res = storage.recover("q.state");
                 assertThat(res.nextQueueOffset()).isEqualTo(3L);
                 assertThat(res.liveMessages())
@@ -423,7 +421,7 @@ class AolMessageLogStorageTest {
             var registry = new com.volo.broker.persistence.aol.metadata.QueueStorageRegistry(tempDir);
             var policy = new com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy(256L, 4096);
             try (AolMessageLogStorage storage = new AolMessageLogStorage(
-                    registry, true, null, null, FsyncMode.PARALLEL, policy, null)) {
+                    registry, AolStorageOptions.defaults().withSyncAck(true).withDataRolloverPolicy(policy))) {
                 for (int i = 0; i < 4; i++) {
                     storage.append("q.reclaim", msg(i + 1, "p-" + "x".repeat(120) + "-" + i));
                 }
@@ -440,7 +438,7 @@ class AolMessageLogStorageTest {
             assertThat(Files.exists(dataDir.resolve("00000000000000000003.log"))).isTrue();
 
             try (AolMessageLogStorage storage = new AolMessageLogStorage(
-                    registry, true, null, null, FsyncMode.PARALLEL, policy, null)) {
+                    registry, AolStorageOptions.defaults().withSyncAck(true).withDataRolloverPolicy(policy))) {
                 RecoveryResult res = storage.recover("q.reclaim");
                 assertThat(res.nextQueueOffset()).isEqualTo(4L);
                 assertThat(res.liveMessages())
@@ -455,7 +453,7 @@ class AolMessageLogStorageTest {
         @Test
         void corrupt_tail_in_active_state_segment_is_truncated_preserving_valid_acks() throws IOException {
             var registry = new com.volo.broker.persistence.aol.metadata.QueueStorageRegistry(tempDir);
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, true)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, AolStorageOptions.defaults().withSyncAck(true))) {
                 storage.append("q.statecorrupt", msg(1, "a"));
                 storage.append("q.statecorrupt", msg(2, "b"));
                 storage.acknowledge("q.statecorrupt", 0L);
@@ -465,11 +463,51 @@ class AolMessageLogStorageTest {
                     .resolve("00000000000000000000.state");
             Files.write(stateFile, new byte[]{0x00, 0x00, 0x00, 0x20, 0x01, 0x01, 0x7F}, StandardOpenOption.APPEND);
 
-            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, true)) {
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, AolStorageOptions.defaults().withSyncAck(true))) {
                 RecoveryResult res = storage.recover("q.statecorrupt");
                 assertThat(res.liveMessages())
                         .extracting(QueuedMessage::getMessageId)
                         .containsExactly(2L);
+            }
+        }
+
+        @Test
+        void sparse_index_is_created_reclaimed_with_segment_and_rebuilt_when_corrupt() throws IOException {
+            var registry = new com.volo.broker.persistence.aol.metadata.QueueStorageRegistry(tempDir);
+            var rollover = new com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy(100L, 4096);
+            var options = new AolStorageOptions(
+                    true, null, null, FsyncMode.PARALLEL, rollover, null, null,
+                    new com.volo.broker.persistence.aol.index.SparseIndexPolicy(2));
+
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, options)) {
+                storage.append("q.idx", msg(1, "payload-00001"));
+                storage.append("q.idx", msg(2, "payload-00002"));
+                storage.append("q.idx", msg(3, "payload-00003"));
+
+                Path indexDir = tempDir.resolve("queues").resolve("00000001").resolve("index");
+                assertThat(Files.exists(indexDir.resolve("00000000000000000000.idx"))).isTrue();
+
+                // Acking offset 0 marks sealed segment 0 empty for reclamation
+                storage.acknowledge("q.idx", 0L);
+            }
+
+            Path indexDir = tempDir.resolve("queues").resolve("00000001").resolve("index");
+            assertThat(Files.exists(indexDir.resolve("00000000000000000000.idx"))).isFalse();
+
+            // Corrupt remaining .idx before restart; recovery must succeed and rebuild .idx
+            Path remainingIdx;
+            try (var stream = Files.list(indexDir)) {
+                remainingIdx = stream.filter(p -> p.getFileName().toString().endsWith(".idx"))
+                        .findFirst().orElseThrow();
+            }
+            Files.write(remainingIdx, new byte[]{9, 9, 9, 9});
+
+            try (AolMessageLogStorage storage = new AolMessageLogStorage(registry, options)) {
+                RecoveryResult res = storage.recover("q.idx");
+                assertThat(res.liveMessages())
+                        .extracting(QueuedMessage::getMessageId)
+                        .containsExactly(2L, 3L);
+                assertThat(Files.size(remainingIdx)).isGreaterThanOrEqualTo(32L);
             }
         }
     }

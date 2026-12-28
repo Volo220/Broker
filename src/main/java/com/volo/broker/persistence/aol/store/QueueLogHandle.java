@@ -1,6 +1,7 @@
 package com.volo.broker.persistence.aol.store;
 
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
+import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
 import com.volo.broker.persistence.aol.io.SegmentTailValidator;
 import com.volo.broker.persistence.aol.segment.DataSegment;
 import com.volo.broker.persistence.aol.segment.QueueDataLog;
@@ -32,15 +33,17 @@ final class QueueLogHandle implements Closeable {
 
     static OpenedQueue openForWrite(
             Path dataDir,
+            Path indexDir,
             Path stateDir,
             SegmentRolloverPolicy dataPolicy,
+            SparseIndexPolicy indexPolicy,
             StateJournalRolloverPolicy statePolicy,
             DataRecordCodec dataCodec,
             SegmentTailValidator dataTailValidator,
             StateRecordCodec stateCodec,
             StateTailValidator stateTailValidator
     ) throws IOException {
-        QueueDataLog dataLog = QueueDataLog.open(dataDir, dataPolicy, dataCodec, dataTailValidator);
+        QueueDataLog dataLog = QueueDataLog.open(dataDir, indexDir, dataPolicy, indexPolicy, dataCodec, dataTailValidator);
         QueueStateJournal stateJournal = null;
         try {
             stateJournal = QueueStateJournal.open(stateDir, statePolicy, stateCodec, stateTailValidator);

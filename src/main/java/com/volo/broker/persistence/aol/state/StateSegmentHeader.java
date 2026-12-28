@@ -1,7 +1,7 @@
 package com.volo.broker.persistence.aol.state;
 
 import com.volo.broker.persistence.aol.codec.CodecException;
-import com.volo.broker.persistence.aol.codec.Crc32cUtil;
+import com.volo.broker.persistence.aol.codec.Crc32cChecksum;
 
 import java.nio.ByteBuffer;
 
@@ -9,7 +9,7 @@ import java.nio.ByteBuffer;
  * Fixed 32-byte header written at offset 0 of every AOL state journal segment file.
  *
  * <pre>
- * [0..3]   magic        (int, "AOLS" = 0x414F4C53)
+ * [0..3]   magic        (int, = 0x414F4C53)
  * [4..5]   version      (short, current = 1)
  * [6..7]   flags        (short)
  * [8..15]  baseStateSeq (long)
@@ -20,7 +20,7 @@ import java.nio.ByteBuffer;
  */
 public record StateSegmentHeader(short version, short flags, long baseStateSeq, long createdAt) {
 
-    public static final int MAGIC = 0x414F4C53; // "AOLS"
+    public static final int MAGIC = 0x414F4C53;
     public static final short CURRENT_VERSION = 1;
     public static final int SIZE = 32;
     private static final int CRC_COVERED_BYTES = SIZE - Integer.BYTES;
@@ -33,7 +33,7 @@ public record StateSegmentHeader(short version, short flags, long baseStateSeq, 
         buf.putLong(baseStateSeq);
         buf.putLong(createdAt);
         buf.putInt(0); // reserved
-        int crc = Crc32cUtil.compute(buf.slice(0, CRC_COVERED_BYTES));
+        int crc = Crc32cChecksum.compute(buf.slice(0, CRC_COVERED_BYTES));
         buf.putInt(crc);
         buf.flip();
         return buf.asReadOnlyBuffer();
@@ -60,7 +60,7 @@ public record StateSegmentHeader(short version, short flags, long baseStateSeq, 
         buf.getInt(); // reserved
         int storedCrc = buf.getInt();
 
-        int computedCrc = Crc32cUtil.compute(crcRegion);
+        int computedCrc = Crc32cChecksum.compute(crcRegion);
         if (storedCrc != computedCrc) {
             throw new CodecException.ChecksumMismatchException(baseStateSeq, storedCrc, computedCrc);
         }

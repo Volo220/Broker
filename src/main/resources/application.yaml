@@ -16,6 +16,7 @@ broker:
     segment-target-bytes: 268435456
     max-message-bytes: 67108864
     state-segment-target-bytes: 16777216
+    index-interval-records: 64
     
   flow-control:
     enabled: true

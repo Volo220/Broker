@@ -1,7 +1,7 @@
 package com.volo.broker.persistence.aol.state;
 
 import com.volo.broker.persistence.aol.codec.CodecException;
-import com.volo.broker.persistence.aol.codec.Crc32cUtil;
+import com.volo.broker.persistence.aol.codec.Crc32cChecksum;
 
 import java.nio.ByteBuffer;
 import java.util.Objects;
@@ -39,7 +39,7 @@ public final class StateRecordCodec {
         buf.putLong(record.stateSeq());
         buf.putLong(record.queueOffset());
         buf.putLong(record.timestamp());
-        int crc = Crc32cUtil.compute(buf.slice(CRC_REGION_OFFSET, CRC_REGION_LENGTH));
+        int crc = Crc32cChecksum.compute(buf.slice(CRC_REGION_OFFSET, CRC_REGION_LENGTH));
         buf.putInt(crc);
         buf.flip();
         return buf.asReadOnlyBuffer();
@@ -71,7 +71,7 @@ public final class StateRecordCodec {
         long timestamp = buf.getLong();
         int storedCrc = buf.getInt();
 
-        int computedCrc = Crc32cUtil.compute(crcRegion);
+        int computedCrc = Crc32cChecksum.compute(crcRegion);
         if (storedCrc != computedCrc) {
             throw new CodecException.ChecksumMismatchException(queueOffset, storedCrc, computedCrc);
         }

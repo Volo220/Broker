@@ -3,14 +3,20 @@ package com.volo.broker.persistence.aol.segment;
 import com.volo.broker.persistence.aol.codec.CodecException;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.codec.DecodedRecord;
+import com.volo.broker.persistence.aol.index.SparseIndex;
+import com.volo.broker.persistence.aol.index.SparseIndexBuilder;
 import com.volo.broker.persistence.aol.io.AolFile;
 import com.volo.broker.persistence.aol.io.AolFileChannel;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
@@ -18,6 +24,7 @@ import java.util.function.Consumer;
  */
 public final class DataSegment implements Closeable {
 
+    private static final Logger log = LoggerFactory.getLogger(DataSegment.class);
     private static final int RECORD_LEN_FIELD = Integer.BYTES;
     private static final int MIN_BODY_BYTES = DataRecordCodec.FIXED_BODY_SIZE + Integer.BYTES;
 
@@ -26,6 +33,10 @@ public final class DataSegment implements Closeable {
     private final AolFile file;
     private long lastOffset;
     private boolean sealed;
+    private @Nullable SparseIndex sparseIndex;
+    private int indexInterval;
+    private long recordCount;
+    private boolean indexWritable;
 
     private DataSegment(long baseOffset, Path path, AolFile file, boolean sealed) {
         this.baseOffset = baseOffset;
@@ -72,6 +83,21 @@ public final class DataSegment implements Closeable {
         }
     }
 
+    public void attachIndex(SparseIndex index, long initialRecordCount) {
+        this.sparseIndex = Objects.requireNonNull(index, "index");
+        this.indexInterval = index.indexInterval();
+        this.recordCount = Math.max(0L, initialRecordCount);
+        this.indexWritable = true;
+    }
+
+    public @Nullable SparseIndex sparseIndex() {
+        return sparseIndex;
+    }
+
+    public @Nullable Path indexPath() {
+        return sparseIndex != null ? sparseIndex.path() : null;
+    }
+
     public long append(ByteBuffer[] slices, long queueOffset) throws IOException {
         if (sealed) {
             throw new IllegalStateException("Cannot append to sealed segment: " + path);
@@ -80,7 +106,22 @@ public final class DataSegment implements Closeable {
         if (queueOffset > lastOffset) {
             lastOffset = queueOffset;
         }
+        appendIndexEntryIfDue(queueOffset, pos);
+        recordCount++;
         return pos;
+    }
+
+    private void appendIndexEntryIfDue(long queueOffset, long pos) {
+        if (sparseIndex == null || !indexWritable || recordCount % indexInterval != 0) {
+            return;
+        }
+        try {
+            sparseIndex.append(queueOffset, pos);
+        } catch (IOException e) {
+            indexWritable = false;
+            log.warn("Failed to append sparse index entry for segment '{}' at offset={} (disabling index writes): {}",
+                    path, queueOffset, e.getMessage());
+        }
     }
 
     public void seal() {
@@ -117,6 +158,41 @@ public final class DataSegment implements Closeable {
         return file;
     }
 
+    public Optional<DecodedRecord> readByOffset(long targetOffset, DataRecordCodec codec) throws IOException {
+        Objects.requireNonNull(codec, "codec");
+        if (targetOffset < baseOffset || (lastOffset >= baseOffset && targetOffset > lastOffset)) {
+            return Optional.empty();
+        }
+        long pos = sparseIndex != null
+                ? sparseIndex.lookupFloorPosition(targetOffset).orElse(SegmentHeader.SIZE)
+                : SegmentHeader.SIZE;
+        long fileSize = file.size();
+        ByteBuffer prefix = ByteBuffer.allocate(SparseIndexBuilder.RECORD_PREFIX_BYTES);
+
+        while (pos + SparseIndexBuilder.RECORD_PREFIX_BYTES <= fileSize) {
+            prefix.clear();
+            file.read(pos, prefix);
+            prefix.flip();
+            int recordLength = prefix.getInt();
+            prefix.get(); // version
+            prefix.get(); // flags
+            long currentOffset = prefix.getLong();
+
+            long recordEnd = pos + RECORD_LEN_FIELD + recordLength;
+            if (recordLength < MIN_BODY_BYTES || recordEnd > fileSize) {
+                return Optional.empty();
+            }
+            if (currentOffset == targetOffset) {
+                return Optional.of(codec.decode(file, pos, recordLength));
+            }
+            if (currentOffset > targetOffset) {
+                return Optional.empty();
+            }
+            pos = recordEnd;
+        }
+        return Optional.empty();
+    }
+
     public void scanRecords(DataRecordCodec codec, Consumer<DecodedRecord> visitor) throws IOException {
         Objects.requireNonNull(codec, "codec");
         Objects.requireNonNull(visitor, "visitor");
@@ -138,6 +214,25 @@ public final class DataSegment implements Closeable {
 
     @Override
     public void close() throws IOException {
-        file.close();
+        IOException first = null;
+        try {
+            file.close();
+        } catch (IOException e) {
+            first = e;
+        }
+        if (sparseIndex != null) {
+            try {
+                sparseIndex.close();
+            } catch (IOException e) {
+                if (first == null) {
+                    first = e;
+                } else {
+                    first.addSuppressed(e);
+                }
+            }
+        }
+        if (first != null) {
+            throw first;
+        }
     }
 }

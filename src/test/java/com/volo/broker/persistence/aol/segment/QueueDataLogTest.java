@@ -1,12 +1,16 @@
 package com.volo.broker.persistence.aol.segment;
 
 import com.volo.broker.broker.message.QueuedMessage;
+import com.volo.broker.buffer.NettyLeakExtension;
+import com.volo.broker.buffer.NettyPayloadAllocator;
 import com.volo.broker.persistence.aol.codec.CodecException;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.codec.DecodedRecord;
+import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
 import com.volo.broker.persistence.aol.io.SegmentTailValidator;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
@@ -16,11 +20,13 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("QueueDataLog")
+@ExtendWith(NettyLeakExtension.class)
 class QueueDataLogTest {
 
     @TempDir
@@ -143,6 +149,117 @@ class QueueDataLogTest {
             assertThat(Files.exists(dataDir.resolve("00000000000000000000.log"))).isFalse();
             assertThat(Files.exists(dataDir.resolve("00000000000000000002.log"))).isTrue();
             assertThat(log.segmentCount()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @DisplayName("readByOffset finds first, middle, last, and missing offsets across rolled-over segments")
+    void readByOffsetAcrossMultipleSegments() throws IOException {
+        Path indexDir = dataDir.resolveSibling("index");
+        SegmentRolloverPolicy rollover = new SegmentRolloverPolicy(512L, 4096);
+        SparseIndexPolicy indexPolicy = new SparseIndexPolicy(3);
+
+        try (QueueDataLog log = QueueDataLog.open(dataDir, indexDir, rollover, indexPolicy, codec, tailValidator)) {
+            for (long i = 0; i < 15; i++) {
+                log.append(msg(i, 100), i);
+            }
+            assertThat(log.segmentCount()).isGreaterThan(1);
+
+            for (long target : List.of(0L, 1L, 5L, 7L, 14L)) {
+                Optional<DecodedRecord> found = log.readByOffset(target);
+                assertThat(found).isPresent();
+                assertThat(found.get().queueOffset()).isEqualTo(target);
+                assertThat(found.get().message().getMessageId()).isEqualTo(target);
+                found.get().message().getPayload().release();
+            }
+
+            assertThat(log.readByOffset(-1L)).isEmpty();
+            assertThat(log.readByOffset(15L)).isEmpty();
+            assertThat(log.readByOffset(999L)).isEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("missing .idx is rebuilt on open() and readByOffset works identically")
+    void rebuildsMissingIndexOnOpen() throws IOException {
+        Path indexDir = dataDir.resolveSibling("index");
+        SegmentRolloverPolicy rollover = new SegmentRolloverPolicy(512L, 4096);
+        SparseIndexPolicy indexPolicy = new SparseIndexPolicy(2);
+
+        try (QueueDataLog log = QueueDataLog.open(dataDir, indexDir, rollover, indexPolicy, codec, tailValidator)) {
+            for (long i = 0; i < 10; i++) {
+                log.append(msg(i, 80), i);
+            }
+        }
+
+        // Delete all .idx files manually
+        try (var stream = Files.list(indexDir)) {
+            for (Path p : stream.toList()) {
+                Files.deleteIfExists(p);
+            }
+        }
+
+        try (QueueDataLog reopened = QueueDataLog.open(dataDir, indexDir, rollover, indexPolicy, codec, tailValidator)) {
+            assertThat(Files.exists(indexDir.resolve("00000000000000000000.idx"))).isTrue();
+            Optional<DecodedRecord> found = reopened.readByOffset(7L);
+            assertThat(found).isPresent();
+            assertThat(found.get().message().getMessageId()).isEqualTo(7L);
+            found.get().message().getPayload().release();
+        }
+    }
+
+    @Test
+    @DisplayName("deleteSegment deletes both .log and .idx, and open() cleans orphan .idx/.idx.tmp")
+    void deleteSegmentAndOrphanCleanupRemoveIndexFiles() throws IOException {
+        Path indexDir = dataDir.resolveSibling("index");
+        SegmentRolloverPolicy rollover = new SegmentRolloverPolicy(400L, 4096);
+        SparseIndexPolicy indexPolicy = new SparseIndexPolicy(2);
+
+        try (QueueDataLog log = QueueDataLog.open(dataDir, indexDir, rollover, indexPolicy, codec, tailValidator)) {
+            for (long i = 0; i < 6; i++) {
+                log.append(msg(i, 120), i);
+            }
+            assertThat(Files.exists(indexDir.resolve("00000000000000000000.idx"))).isTrue();
+            assertThat(log.deleteSegment(0L)).isTrue();
+            assertThat(Files.exists(dataDir.resolve("00000000000000000000.log"))).isFalse();
+            assertThat(Files.exists(indexDir.resolve("00000000000000000000.idx"))).isFalse();
+        }
+
+        // Create orphan .idx and .idx.tmp without matching .log
+        Path orphanIdx = indexDir.resolve("00000000000000099999.idx");
+        Path orphanTmp = indexDir.resolve("00000000000000088888.idx.tmp");
+        Files.writeString(orphanIdx, "orphan");
+        Files.writeString(orphanTmp, "orphan-tmp");
+
+        try (QueueDataLog reopened = QueueDataLog.open(dataDir, indexDir, rollover, indexPolicy, codec, tailValidator)) {
+            assertThat(reopened.segmentCount()).isGreaterThanOrEqualTo(1);
+            assertThat(Files.exists(orphanIdx)).isFalse();
+            assertThat(Files.exists(orphanTmp)).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("readByOffset with NettyPayloadAllocator leaks zero direct buffers when skipping records")
+    void readByOffsetDoesNotLeakOffHeapBuffers() throws IOException {
+        Path indexDir = dataDir.resolveSibling("index");
+        NettyPayloadAllocator allocator = new NettyPayloadAllocator(16);
+        DataRecordCodec nettyCodec = new DataRecordCodec(allocator);
+        SegmentTailValidator nettyTailValidator = new SegmentTailValidator(nettyCodec);
+        SparseIndexPolicy indexPolicy = new SparseIndexPolicy(4);
+
+        try (QueueDataLog log = QueueDataLog.open(
+                dataDir, indexDir, SegmentRolloverPolicy.DEFAULT, indexPolicy, nettyCodec, nettyTailValidator)) {
+            for (long i = 0; i < 10; i++) {
+                log.append(msg(i, 128), i);
+            }
+
+            // Offset 7 skips records 4, 5, 6 without decoding their payloads
+            Optional<DecodedRecord> found = log.readByOffset(7L);
+            assertThat(found).isPresent();
+            assertThat(found.get().queueOffset()).isEqualTo(7L);
+            assertThat(allocator.liveBuffers()).isEqualTo(1L);
+            found.get().message().getPayload().release();
+            assertThat(allocator.liveBuffers()).isZero();
         }
     }
 

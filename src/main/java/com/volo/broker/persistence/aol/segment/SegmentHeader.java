@@ -1,7 +1,7 @@
 package com.volo.broker.persistence.aol.segment;
 
 import com.volo.broker.persistence.aol.codec.CodecException;
-import com.volo.broker.persistence.aol.codec.Crc32cUtil;
+import com.volo.broker.persistence.aol.codec.Crc32cChecksum;
 
 import java.nio.ByteBuffer;
 
@@ -33,7 +33,7 @@ public record SegmentHeader(short version, short flags, long baseOffset, long cr
         buf.putLong(baseOffset);
         buf.putLong(createdAt);
         buf.putInt(0); // reserved
-        int crc = Crc32cUtil.compute(buf.slice(0, CRC_COVERED_BYTES));
+        int crc = Crc32cChecksum.compute(buf.slice(0, CRC_COVERED_BYTES));
         buf.putInt(crc);
         buf.flip();
         return buf.asReadOnlyBuffer();
@@ -60,7 +60,7 @@ public record SegmentHeader(short version, short flags, long baseOffset, long cr
         buf.getInt(); // reserved
         int storedCrc = buf.getInt();
 
-        int computedCrc = Crc32cUtil.compute(crcRegion);
+        int computedCrc = Crc32cChecksum.compute(crcRegion);
         if (storedCrc != computedCrc) {
             throw new CodecException.ChecksumMismatchException(baseOffset, storedCrc, computedCrc);
         }

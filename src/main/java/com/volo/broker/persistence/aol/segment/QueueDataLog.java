@@ -4,6 +4,8 @@ import com.volo.broker.broker.message.QueuedMessage;
 import com.volo.broker.persistence.aol.codec.CodecException;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.codec.DecodedRecord;
+import com.volo.broker.persistence.aol.index.SparseIndex;
+import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
 import com.volo.broker.persistence.aol.io.AolFile;
 import com.volo.broker.persistence.aol.io.SegmentTailValidator;
 import org.jspecify.annotations.Nullable;
@@ -21,9 +23,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.NavigableMap;
 import java.util.Objects;
-import java.util.TreeMap;
+import java.util.Optional;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
 
 /**
  * Manages the ordered collection of {@link DataSegment} files for a single queue.
@@ -41,17 +42,33 @@ public final class QueueDataLog implements Closeable {
             @Nullable AolFile sealedFile
     ) {}
 
+    private record RolloverOutcome(@Nullable AolFile sealedFile, List<Long> sealedBaseOffsets) {}
+
     private final Path dataDir;
+    private final @Nullable Path indexDir;
     private final SegmentRolloverPolicy policy;
+    private final SparseIndexPolicy indexPolicy;
     private final DataRecordCodec codec;
-    private final NavigableMap<Long, DataSegment> segments = new TreeMap<>();
+    private final NavigableMap<Long, DataSegment> segments;
     private @Nullable DataSegment activeSegment;
     private long nextOffset;
 
-    private QueueDataLog(Path dataDir, SegmentRolloverPolicy policy, DataRecordCodec codec) {
+    private QueueDataLog(
+            Path dataDir,
+            @Nullable Path indexDir,
+            SegmentRolloverPolicy policy,
+            SparseIndexPolicy indexPolicy,
+            DataRecordCodec codec,
+            DataSegmentLoader.LoadedSegments loaded
+    ) {
         this.dataDir = dataDir;
+        this.indexDir = indexDir;
         this.policy = policy;
+        this.indexPolicy = indexPolicy;
         this.codec = codec;
+        this.segments = loaded.segments();
+        this.activeSegment = loaded.activeSegment();
+        this.nextOffset = loaded.nextOffset();
     }
 
     public static QueueDataLog open(
@@ -60,25 +77,26 @@ public final class QueueDataLog implements Closeable {
             DataRecordCodec codec,
             SegmentTailValidator tailValidator
     ) throws IOException {
+        return open(dataDir, null, policy, SparseIndexPolicy.DEFAULT, codec, tailValidator);
+    }
+
+    public static QueueDataLog open(
+            Path dataDir,
+            @Nullable Path indexDir,
+            SegmentRolloverPolicy policy,
+            SparseIndexPolicy indexPolicy,
+            DataRecordCodec codec,
+            SegmentTailValidator tailValidator
+    ) throws IOException {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(policy, "policy");
+        Objects.requireNonNull(indexPolicy, "indexPolicy");
         Objects.requireNonNull(codec, "codec");
         Objects.requireNonNull(tailValidator, "tailValidator");
-        Files.createDirectories(dataDir);
 
-        QueueDataLog dataLog = new QueueDataLog(dataDir, policy, codec);
-        List<Long> offsets = listSegmentOffsets(dataDir);
-        if (offsets.isEmpty()) {
-            return dataLog;
-        }
-
-        try {
-            dataLog.openSegments(offsets, tailValidator);
-            return dataLog;
-        } catch (IOException | RuntimeException e) {
-            dataLog.close();
-            throw e;
-        }
+        DataSegmentLoader.LoadedSegments loaded =
+                new DataSegmentLoader().load(dataDir, indexDir, indexPolicy, codec, tailValidator);
+        return new QueueDataLog(dataDir, indexDir, policy, indexPolicy, codec, loaded);
     }
 
     public SegmentWriteResult append(QueuedMessage message, long queueOffset) throws IOException {
@@ -89,17 +107,7 @@ public final class QueueDataLog implements Closeable {
                     .formatted(encodedSize, policy.maxMessageBytes()));
         }
 
-        AolFile sealedFile = null;
-        List<Long> sealedBaseOffsets = List.of();
-        if (activeSegment == null) {
-            openNewActiveSegment(queueOffset);
-        } else if (shouldRollBeforeWrite(activeSegment, encodedSize)) {
-            sealedBaseOffsets = new ArrayList<>(2);
-            sealedBaseOffsets.add(activeSegment.baseOffset());
-            sealedFile = sealActiveSegment();
-            openNewActiveSegment(queueOffset);
-        }
-
+        RolloverOutcome preRoll = prepareSegmentForAppend(queueOffset, encodedSize);
         DataSegment target = activeSegment;
         long targetBaseOffset = target.baseOffset();
         ByteBuffer[] slices = codec.encodeSlices(message, queueOffset);
@@ -108,24 +116,21 @@ public final class QueueDataLog implements Closeable {
             nextOffset = queueOffset + 1;
         }
 
-        // Oversized message gets its own isolated segment, immediately sealed.
-        if (target.size() - SegmentHeader.SIZE > policy.targetSegmentBytes()) {
-            if (sealedBaseOffsets.isEmpty()) {
-                sealedBaseOffsets = List.of(targetBaseOffset);
-            } else {
-                sealedBaseOffsets.add(targetBaseOffset);
-            }
-            sealedFile = sealActiveSegment();
-        }
-        return new SegmentWriteResult(queueOffset, physicalPos, targetBaseOffset, sealedBaseOffsets, target.file(), sealedFile);
+        RolloverOutcome finalRoll = sealIfOversized(target, targetBaseOffset, preRoll);
+        return new SegmentWriteResult(
+                queueOffset, physicalPos, targetBaseOffset,
+                finalRoll.sealedBaseOffsets(), target.file(), finalRoll.sealedFile());
     }
 
-    public Collection<DataSegment> segments() {
-        return Collections.unmodifiableCollection(segments.values());
-    }
+    public Collection<DataSegment> segments() { return Collections.unmodifiableCollection(segments.values()); }
+    public long lastSegmentBaseOffset() { return segments.isEmpty() ? -1L : segments.lastKey(); }
+    public long nextOffset() { return nextOffset; }
+    public int segmentCount() { return segments.size(); }
+    public boolean isEmpty() { return segments.isEmpty(); }
 
-    public long lastSegmentBaseOffset() {
-        return segments.isEmpty() ? -1L : segments.lastKey();
+    public Optional<DecodedRecord> readByOffset(long targetOffset) throws IOException {
+        var entry = segments.floorEntry(targetOffset);
+        return entry == null ? Optional.empty() : entry.getValue().readByOffset(targetOffset, codec);
     }
 
     public boolean deleteSegment(long baseOffset) throws IOException {
@@ -134,8 +139,12 @@ public final class QueueDataLog implements Closeable {
             return false;
         }
         segments.remove(baseOffset);
+        Path indexPath = segment.indexPath();
         segment.close();
         boolean deleted = Files.deleteIfExists(segment.path());
+        if (indexPath != null) {
+            Files.deleteIfExists(indexPath);
+        }
         log.info("Reclaimed empty sealed data segment '{}' (deleted={})", segment.path(), deleted);
         return deleted;
     }
@@ -143,26 +152,12 @@ public final class QueueDataLog implements Closeable {
     public void scanAll(Consumer<DecodedRecord> visitor) throws IOException {
         long maxOffset = -1L;
         for (DataSegment segment : segments.values()) {
-            segment.scanRecords(codec, record -> {
-                visitor.accept(record);
-            });
+            segment.scanRecords(codec, visitor);
             maxOffset = Math.max(maxOffset, segment.lastOffset());
         }
         if (maxOffset >= 0 && maxOffset + 1 > nextOffset) {
             nextOffset = maxOffset + 1;
         }
-    }
-
-    public long nextOffset() {
-        return nextOffset;
-    }
-
-    public int segmentCount() {
-        return segments.size();
-    }
-
-    public boolean isEmpty() {
-        return segments.isEmpty();
     }
 
     @Override
@@ -172,47 +167,46 @@ public final class QueueDataLog implements Closeable {
             try {
                 segment.close();
             } catch (IOException e) {
-                if (first == null) first = e;
+                if (first == null) {
+                    first = e;
+                }
             }
         }
         segments.clear();
         activeSegment = null;
-        if (first != null) throw first;
-    }
-
-    private void openSegments(List<Long> offsets, SegmentTailValidator tailValidator) throws IOException {
-        for (int i = 0; i < offsets.size(); i++) {
-            long baseOffset = offsets.get(i);
-            boolean isLast = (i == offsets.size() - 1);
-            Path path = dataDir.resolve(DataSegment.formatFileName(baseOffset));
-            DataSegment segment = DataSegment.openExisting(path, baseOffset, !isLast);
-            segments.put(baseOffset, segment);
-            if (isLast) {
-                validateActiveTail(segment, tailValidator);
-                activeSegment = segment;
-                nextOffset = computeNextOffsetFromLast(segment);
-            }
+        if (first != null) {
+            throw first;
         }
     }
 
-    private void validateActiveTail(DataSegment segment, SegmentTailValidator tailValidator) throws IOException {
-        SegmentTailValidator.ValidationResult tail = tailValidator.validate(segment.file(), SegmentHeader.SIZE);
-        if (tail.truncationNeeded()) {
-            log.warn("Segment '{}': truncating corrupt tail at {} (was {})",
-                    segment.path(), tail.lastValidPosition(), segment.size());
-            segment.file().truncate(tail.lastValidPosition());
+    private RolloverOutcome prepareSegmentForAppend(long queueOffset, int encodedSize) throws IOException {
+        if (activeSegment == null) {
+            openNewActiveSegment(queueOffset);
+            return new RolloverOutcome(null, List.of());
         }
+        if (!shouldRollBeforeWrite(activeSegment, encodedSize)) {
+            return new RolloverOutcome(null, List.of());
+        }
+        List<Long> sealedOffsets = new ArrayList<>(2);
+        sealedOffsets.add(activeSegment.baseOffset());
+        AolFile sealedFile = sealActiveSegment();
+        openNewActiveSegment(queueOffset);
+        return new RolloverOutcome(sealedFile, sealedOffsets);
     }
 
-    private long computeNextOffsetFromLast(DataSegment segment) throws IOException {
-        long[] max = {segment.baseOffset() - 1};
-        segment.scanRecords(codec, rec -> {
-            rec.message().getPayload().release();
-            if (rec.queueOffset() > max[0]) {
-                max[0] = rec.queueOffset();
-            }
-        });
-        return max[0] < segment.baseOffset() ? segment.baseOffset() : max[0] + 1;
+    private RolloverOutcome sealIfOversized(DataSegment target, long targetBaseOffset, RolloverOutcome preRoll) {
+        if (target.size() - SegmentHeader.SIZE <= policy.targetSegmentBytes()) {
+            return preRoll;
+        }
+        List<Long> sealedOffsets = preRoll.sealedBaseOffsets().isEmpty()
+                ? List.of(targetBaseOffset)
+                : appendOffset(preRoll.sealedBaseOffsets(), targetBaseOffset);
+        return new RolloverOutcome(sealActiveSegment(), sealedOffsets);
+    }
+
+    private static List<Long> appendOffset(List<Long> offsets, long value) {
+        offsets.add(value);
+        return offsets;
     }
 
     private boolean shouldRollBeforeWrite(DataSegment current, int encodedSize) {
@@ -229,27 +223,16 @@ public final class QueueDataLog implements Closeable {
 
     private void openNewActiveSegment(long baseOffset) throws IOException {
         DataSegment created = DataSegment.create(dataDir, baseOffset);
+        if (indexDir != null) {
+            try {
+                SparseIndex index = SparseIndex.create(indexDir, baseOffset, indexPolicy.indexIntervalRecords());
+                created.attachIndex(index, 0L);
+            } catch (IOException | RuntimeException e) {
+                log.warn("Failed to create sparse index for segment '{}' (continuing without index): {}",
+                        created.path(), e.getMessage());
+            }
+        }
         segments.put(baseOffset, created);
         activeSegment = created;
-    }
-
-    private static List<Long> listSegmentOffsets(Path dataDir) throws IOException {
-        try (Stream<Path> stream = Files.list(dataDir)) {
-            return stream
-                    .map(p -> p.getFileName().toString())
-                    .filter(name -> name.endsWith(".log") && isNumericStem(name))
-                    .map(name -> Long.parseLong(name.substring(0, name.length() - 4)))
-                    .sorted()
-                    .toList();
-        }
-    }
-
-    private static boolean isNumericStem(String fileName) {
-        String stem = fileName.substring(0, fileName.length() - 4);
-        if (stem.isEmpty()) return false;
-        for (int i = 0; i < stem.length(); i++) {
-            if (!Character.isDigit(stem.charAt(i))) return false;
-        }
-        return true;
     }
 }
