@@ -1,16 +1,14 @@
 package com.volo.broker.persistence.aol.checkpoint;
 
 import com.volo.broker.persistence.aol.codec.CodecException;
-import com.volo.broker.persistence.aol.io.AtomicFileRenamer;
+import com.volo.broker.persistence.aol.io.AtomicFileWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -54,19 +52,11 @@ public final class CheckpointStore {
         if (maxRetainedSnapshots < 1) {
             throw new IllegalArgumentException("maxRetainedSnapshots must be >= 1");
         }
-        Files.createDirectories(checkpointDir);
-
         Path tmpPath = checkpointDir.resolve(formatTempName(snapshot.generation()));
         Path finalPath = checkpointDir.resolve(formatSnapshotName(snapshot.generation()));
         ByteBuffer encoded = codec.encode(snapshot);
 
-        try {
-            writeAndForce(tmpPath, encoded);
-            AtomicFileRenamer.rename(tmpPath, finalPath);
-        } catch (IOException | RuntimeException e) {
-            deleteQuietly(tmpPath);
-            throw e;
-        }
+        AtomicFileWriter.writeAtomically(finalPath, tmpPath, encoded);
 
         pruneOldSnapshots(checkpointDir, maxRetainedSnapshots);
         return finalPath;
@@ -95,18 +85,6 @@ public final class CheckpointStore {
         } catch (IOException | CodecException | IllegalArgumentException e) {
             log.warn("Ignoring corrupt or unreadable checkpoint '{}': {}", candidate.path(), e.getMessage());
             return Optional.empty();
-        }
-    }
-
-    private static void writeAndForce(Path tmpPath, ByteBuffer data) throws IOException {
-        try (FileChannel channel = FileChannel.open(tmpPath,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE)) {
-            while (data.hasRemaining()) {
-                channel.write(data);
-            }
-            channel.force(true);
         }
     }
 
@@ -162,13 +140,6 @@ public final class CheckpointStore {
             return gen >= 1L ? OptionalLong.of(gen) : OptionalLong.empty();
         } catch (NumberFormatException e) {
             return OptionalLong.empty();
-        }
-    }
-
-    private static void deleteQuietly(Path path) {
-        try {
-            Files.deleteIfExists(path);
-        } catch (IOException ignored) {
         }
     }
 }

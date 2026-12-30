@@ -4,7 +4,6 @@ import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.index.SparseIndex;
 import com.volo.broker.persistence.aol.index.SparseIndexBuilder;
 import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
-import com.volo.broker.persistence.aol.io.SegmentTailValidator;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

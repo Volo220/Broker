@@ -2,7 +2,7 @@ package com.volo.broker.persistence.aol.store;
 
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
-import com.volo.broker.persistence.aol.io.SegmentTailValidator;
+import com.volo.broker.persistence.aol.segment.SegmentTailValidator;
 import com.volo.broker.persistence.aol.segment.DataSegment;
 import com.volo.broker.persistence.aol.segment.QueueDataLog;
 import com.volo.broker.persistence.aol.segment.SegmentRolloverPolicy;

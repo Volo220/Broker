@@ -6,7 +6,7 @@ import com.volo.broker.persistence.aol.codec.DecodedRecord;
 import com.volo.broker.persistence.aol.index.SparseIndex;
 import com.volo.broker.persistence.aol.index.SparseIndexBuilder;
 import com.volo.broker.persistence.aol.io.AolFile;
-import com.volo.broker.persistence.aol.io.AolFileChannel;
+import com.volo.broker.persistence.aol.io.AolFileFactory;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,8 +52,13 @@ public final class DataSegment implements Closeable {
     }
 
     public static DataSegment create(Path dataDir, long baseOffset) throws IOException {
+        return create(dataDir, baseOffset, AolFileFactory.SYSTEM);
+    }
+
+    public static DataSegment create(Path dataDir, long baseOffset, AolFileFactory fileFactory) throws IOException {
+        Objects.requireNonNull(fileFactory, "fileFactory");
         Path segmentPath = dataDir.resolve(formatFileName(baseOffset));
-        AolFileChannel channel = AolFileChannel.createNew(segmentPath);
+        AolFile channel = fileFactory.createNew(segmentPath);
         try {
             SegmentHeader header = new SegmentHeader(
                     SegmentHeader.CURRENT_VERSION, (short) 0, baseOffset, System.currentTimeMillis());
@@ -67,7 +72,14 @@ public final class DataSegment implements Closeable {
     }
 
     public static DataSegment openExisting(Path path, long expectedBaseOffset, boolean sealed) throws IOException {
-        AolFileChannel channel = AolFileChannel.openExisting(path);
+        return openExisting(path, expectedBaseOffset, sealed, AolFileFactory.SYSTEM);
+    }
+
+    public static DataSegment openExisting(
+            Path path, long expectedBaseOffset, boolean sealed, AolFileFactory fileFactory
+    ) throws IOException {
+        Objects.requireNonNull(fileFactory, "fileFactory");
+        AolFile channel = fileFactory.openExisting(path);
         try {
             if (channel.size() < SegmentHeader.SIZE) {
                 throw new CodecException("Segment %s is smaller than header size %d".formatted(path, SegmentHeader.SIZE));

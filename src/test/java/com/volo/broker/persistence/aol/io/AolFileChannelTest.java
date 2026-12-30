@@ -156,87 +156,6 @@ class AolFileChannelTest {
     }
 
     // ======================================================================
-    // Tail validator
-    // ======================================================================
-
-    @Nested
-    @DisplayName("SegmentTailValidator")
-    class TailValidation {
-
-        private SegmentTailValidator validator;
-
-        @BeforeEach
-        void setUpValidator() {
-            validator = new SegmentTailValidator(codec);
-        }
-
-        @Test
-        void all_valid_records_are_found_and_no_truncation_needed() throws IOException {
-            Path file = tempDir.resolve("valid.log");
-            try (AolFileChannel seg = AolFileChannel.createNew(file)) {
-                for (int i = 0; i < 5; i++) {
-                    seg.write(codec.encode(msg(i, "q", Map.of(), ("msg" + i).getBytes(), false, 0), i));
-                }
-                seg.force();
-
-                SegmentTailValidator.ValidationResult result = validator.validate(seg);
-
-                assertThat(result.recordsFound()).isEqualTo(5);
-                assertThat(result.truncationNeeded()).isFalse();
-                assertThat(result.lastValidPosition()).isEqualTo(seg.size());
-            }
-        }
-
-        @Test
-        void partial_tail_record_is_detected_and_truncation_point_is_correct() throws IOException {
-            Path file = tempDir.resolve("truncated.log");
-            QueuedMessage msg = msg(1L, "q", Map.of(), "hello".getBytes(), false, 0);
-
-            try (AolFileChannel seg = AolFileChannel.createNew(file)) {
-                seg.write(codec.encode(msg, 0L));
-                seg.write(codec.encode(msg, 1L));
-                long validEnd = seg.size();
-
-                // Inject half of a third record to simulate crash
-                ByteBuffer partial = codec.encode(msg, 2L);
-                byte[] halfBytes = new byte[partial.remaining() / 2];
-                partial.get(halfBytes);
-                seg.write(ByteBuffer.wrap(halfBytes));
-
-                SegmentTailValidator.ValidationResult result = validator.validate(seg);
-
-                assertThat(result.recordsFound()).isEqualTo(2);
-                assertThat(result.truncationNeeded()).isTrue();
-                assertThat(result.lastValidPosition()).isEqualTo(validEnd);
-            }
-        }
-
-        @Test
-        void truncate_repairs_corrupt_tail_and_revalidation_shows_clean_file() throws IOException {
-            Path file = tempDir.resolve("repair.log");
-            QueuedMessage msg = msg(1L, "q", Map.of(), "payload".getBytes(), false, 0);
-
-            try (AolFileChannel seg = AolFileChannel.createNew(file)) {
-                seg.write(codec.encode(msg, 0L));
-                seg.write(codec.encode(msg, 1L));
-                long validEnd = seg.size();
-
-                seg.write(ByteBuffer.wrap(new byte[20])); // garbage
-
-                SegmentTailValidator.ValidationResult before = validator.validate(seg);
-                assertThat(before.truncationNeeded()).isTrue();
-
-                seg.truncate(before.lastValidPosition());
-                assertThat(seg.size()).isEqualTo(validEnd);
-
-                SegmentTailValidator.ValidationResult after = validator.validate(seg);
-                assertThat(after.truncationNeeded()).isFalse();
-                assertThat(after.recordsFound()).isEqualTo(2);
-            }
-        }
-    }
-
-    // ======================================================================
     // Gathering write & positional read into dst
     // ======================================================================
 
@@ -303,6 +222,52 @@ class AolFileChannelTest {
                 long pos = seg.write(ByteBuffer.wrap(new byte[]{50}));
                 assertThat(pos).isEqualTo(4L);
                 assertThat(seg.size()).isEqualTo(5L);
+            }
+        }
+
+        @Test
+        void concurrent_positional_reads_never_observe_size_ahead_of_written_bytes() throws Exception {
+            Path file = tempDir.resolve("concurrent-read.log");
+            byte[] record = new byte[128];
+            for (int i = 0; i < record.length; i++) {
+                record[i] = (byte) (i + 1);
+            }
+            try (AolFileChannel seg = AolFileChannel.createNew(file)) {
+                var writerError = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                var readerError = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                var done = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+                Thread reader = Thread.ofVirtual().start(() -> {
+                    try {
+                        while (!done.get()) {
+                            long sz = seg.size();
+                            if (sz >= record.length) {
+                                ByteBuffer buf = seg.read(0, record.length);
+                                byte[] actual = new byte[record.length];
+                                buf.get(actual);
+                                assertThat(actual).isEqualTo(record);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        readerError.set(t);
+                    }
+                });
+
+                try {
+                    for (int i = 0; i < 100; i++) {
+                        ByteBuffer part1 = ByteBuffer.wrap(record, 0, 64);
+                        ByteBuffer part2 = ByteBuffer.wrap(record, 64, 64);
+                        seg.write(new ByteBuffer[]{part1, part2});
+                    }
+                } catch (Throwable t) {
+                    writerError.set(t);
+                } finally {
+                    done.set(true);
+                    reader.join(5_000);
+                }
+
+                assertThat(writerError.get()).isNull();
+                assertThat(readerError.get()).isNull();
             }
         }
     }

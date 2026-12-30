@@ -1,7 +1,7 @@
 package com.volo.broker.persistence.aol.index;
 
+import com.volo.broker.persistence.aol.codec.BinaryHeader32Codec;
 import com.volo.broker.persistence.aol.codec.CodecException;
-import com.volo.broker.persistence.aol.codec.Crc32cChecksum;
 
 import java.nio.ByteBuffer;
 
@@ -22,8 +22,7 @@ public record SparseIndexHeader(short version, short flags, long baseOffset, int
 
     public static final int MAGIC = 0x414F4C49;
     public static final short CURRENT_VERSION = 1;
-    public static final int SIZE = 32;
-    private static final int CRC_COVERED_BYTES = SIZE - Integer.BYTES;
+    public static final int SIZE = BinaryHeader32Codec.SIZE;
 
     public SparseIndexHeader {
         if (indexInterval < 1) {
@@ -32,48 +31,14 @@ public record SparseIndexHeader(short version, short flags, long baseOffset, int
     }
 
     public ByteBuffer encode() {
-        ByteBuffer buf = ByteBuffer.allocate(SIZE);
-        buf.putInt(MAGIC);
-        buf.putShort(version);
-        buf.putShort(flags);
-        buf.putLong(baseOffset);
-        buf.putInt(indexInterval);
-        buf.putLong(0L); // reserved
-        int crc = Crc32cChecksum.compute(buf.slice(0, CRC_COVERED_BYTES));
-        buf.putInt(crc);
-        buf.flip();
-        return buf.asReadOnlyBuffer();
+        return BinaryHeader32Codec.encodeWithIntMeta(MAGIC, version, flags, baseOffset, indexInterval);
     }
 
     public static SparseIndexHeader decode(ByteBuffer buf) {
-        if (buf.remaining() < SIZE) {
-            throw new CodecException(
-                    "SparseIndexHeader requires %d bytes, got %d".formatted(SIZE, buf.remaining()));
+        var h = BinaryHeader32Codec.decodeWithIntMeta(buf, MAGIC, CURRENT_VERSION, "SparseIndexHeader");
+        if (h.metaInt() < 1) {
+            throw new CodecException("Invalid SparseIndexHeader indexInterval: " + h.metaInt());
         }
-        int start = buf.position();
-        ByteBuffer crcRegion = buf.slice(start, CRC_COVERED_BYTES);
-
-        int magic = buf.getInt();
-        if (magic != MAGIC) {
-            throw new CodecException("Invalid SparseIndexHeader magic: 0x%08X".formatted(magic));
-        }
-        short version = buf.getShort();
-        if (version != CURRENT_VERSION) {
-            throw new CodecException.UnsupportedVersionException((byte) version);
-        }
-        short flags = buf.getShort();
-        long baseOffset = buf.getLong();
-        int indexInterval = buf.getInt();
-        buf.getLong(); // reserved
-        int storedCrc = buf.getInt();
-
-        int computedCrc = Crc32cChecksum.compute(crcRegion);
-        if (storedCrc != computedCrc) {
-            throw new CodecException.ChecksumMismatchException(baseOffset, storedCrc, computedCrc);
-        }
-        if (indexInterval < 1) {
-            throw new CodecException("Invalid SparseIndexHeader indexInterval: " + indexInterval);
-        }
-        return new SparseIndexHeader(version, flags, baseOffset, indexInterval);
+        return new SparseIndexHeader(h.version(), h.flags(), h.baseId(), h.metaInt());
     }
 }

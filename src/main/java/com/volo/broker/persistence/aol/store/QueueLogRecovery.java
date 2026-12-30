@@ -7,7 +7,7 @@ import com.volo.broker.persistence.aol.checkpoint.CheckpointStore;
 import com.volo.broker.persistence.aol.checkpoint.SegmentSnapshot;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
-import com.volo.broker.persistence.aol.io.SegmentTailValidator;
+import com.volo.broker.persistence.aol.segment.SegmentTailValidator;
 import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.aol.segment.DataSegment;
 import com.volo.broker.persistence.aol.segment.QueueDataLog;

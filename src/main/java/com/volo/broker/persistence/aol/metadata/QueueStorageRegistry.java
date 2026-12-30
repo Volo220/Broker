@@ -4,14 +4,13 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import com.volo.broker.persistence.aol.io.AtomicFileRenamer;
+import com.volo.broker.persistence.aol.io.AtomicFileWriter;
 import com.volo.broker.persistence.aol.io.DirectoryTreeDeleter;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -26,7 +25,6 @@ public final class QueueStorageRegistry {
 
     private static final int FORMAT_VERSION = 1;
     private static final String META_FILE_NAME = "broker.meta";
-    private static final String META_TMP_FILE_NAME = "broker.meta.tmp";
     private static final String QUEUES_DIR_NAME = "queues";
     private static final String MANIFEST_FILE_NAME = "queue.json";
 
@@ -38,7 +36,6 @@ public final class QueueStorageRegistry {
 
     private final Path baseDir;
     private final Path metaFile;
-    private final Path metaTmpFile;
     private final Path queuesDir;
     private final ObjectMapper objectMapper;
     private final ConcurrentHashMap<String, Long> queueIds = new ConcurrentHashMap<>();
@@ -52,7 +49,6 @@ public final class QueueStorageRegistry {
         this.baseDir = Objects.requireNonNull(baseDir, "baseDir must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
         this.metaFile = baseDir.resolve(META_FILE_NAME);
-        this.metaTmpFile = baseDir.resolve(META_TMP_FILE_NAME);
         this.queuesDir = baseDir.resolve(QUEUES_DIR_NAME);
         loadExisting();
     }
@@ -166,23 +162,14 @@ public final class QueueStorageRegistry {
 
     private void persistMeta() {
         try {
-            Files.createDirectories(baseDir);
             BrokerMetaRecord snapshot = new BrokerMetaRecord(
                     FORMAT_VERSION,
                     nextQueueId.get(),
                     new HashMap<>(queueIds)
             );
             byte[] json = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(snapshot);
-            Files.write(metaTmpFile, json,
-                    StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING,
-                    StandardOpenOption.WRITE,
-                    StandardOpenOption.SYNC);
-            AtomicFileRenamer.rename(metaTmpFile, metaFile);
+            AtomicFileWriter.writeAtomically(metaFile, json);
         } catch (IOException e) {
-            try {
-                Files.deleteIfExists(metaTmpFile);
-            } catch (IOException ignored) {}
             throw new UncheckedIOException("Failed to persist broker registry to " + metaFile, e);
         }
     }

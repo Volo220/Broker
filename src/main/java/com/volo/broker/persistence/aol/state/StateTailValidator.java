@@ -1,11 +1,14 @@
 package com.volo.broker.persistence.aol.state;
 
-import com.volo.broker.persistence.aol.codec.CodecException;
+import com.volo.broker.persistence.aol.codec.RecordTailScanner;
+import com.volo.broker.persistence.aol.codec.RecordTailScanner.FrameStep;
+import com.volo.broker.persistence.aol.codec.RecordTailScanner.TailScanResult;
 import com.volo.broker.persistence.aol.io.AolFile;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Validates the tail of an active state journal segment and determines the safe truncation point.
@@ -27,38 +30,37 @@ public final class StateTailValidator {
 
     public ValidationResult validate(AolFile file, long startPosition, long expectedMinStateSeq) throws IOException {
         Objects.requireNonNull(file, "file must not be null");
-        long fileSize = file.size();
-        long scanPos = startPosition;
-        long lastValidPos = startPosition;
-        long lastStateSeq = expectedMinStateSeq - 1L;
-        long nextExpectedMinSeq = expectedMinStateSeq;
-        int recordsFound = 0;
-
         ByteBuffer frameBuf = ByteBuffer.allocate(StateRecordCodec.RECORD_SIZE);
-        while (scanPos + StateRecordCodec.RECORD_SIZE <= fileSize) {
-            frameBuf.clear();
-            file.read(scanPos, frameBuf);
-            frameBuf.flip();
+        TailScanResult scan = RecordTailScanner.scan(
+                file,
+                startPosition,
+                expectedMinStateSeq - 1L,
+                (f, pos, fileSize, lastSeq) -> tryReadStateFrame(f, pos, fileSize, lastSeq, frameBuf));
+        return new ValidationResult(
+                scan.lastValidPosition(),
+                scan.lastSequence(),
+                scan.recordsFound(),
+                scan.truncationNeeded());
+    }
 
-            StateRecord record;
-            try {
-                record = codec.decode(frameBuf);
-            } catch (CodecException e) {
-                break;
-            }
-
-            if (record.stateSeq() < nextExpectedMinSeq) {
-                break;
-            }
-
-            lastStateSeq = record.stateSeq();
-            nextExpectedMinSeq = lastStateSeq + 1L;
-            scanPos += StateRecordCodec.RECORD_SIZE;
-            lastValidPos = scanPos;
-            recordsFound++;
+    private Optional<FrameStep> tryReadStateFrame(
+            AolFile file,
+            long position,
+            long fileSize,
+            long lastSequence,
+            ByteBuffer frameBuf
+    ) throws IOException {
+        if (position + StateRecordCodec.RECORD_SIZE > fileSize) {
+            return Optional.empty();
         }
+        frameBuf.clear();
+        file.read(position, frameBuf);
+        frameBuf.flip();
 
-        boolean truncationNeeded = lastValidPos < fileSize;
-        return new ValidationResult(lastValidPos, lastStateSeq, recordsFound, truncationNeeded);
+        StateRecord record = codec.decode(frameBuf);
+        if (record.stateSeq() < lastSequence + 1L) {
+            return Optional.empty();
+        }
+        return Optional.of(new FrameStep(position + StateRecordCodec.RECORD_SIZE, record.stateSeq()));
     }
 }

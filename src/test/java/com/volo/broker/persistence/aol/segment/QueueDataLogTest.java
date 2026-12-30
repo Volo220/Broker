@@ -7,7 +7,6 @@ import com.volo.broker.persistence.aol.codec.CodecException;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.codec.DecodedRecord;
 import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
-import com.volo.broker.persistence.aol.io.SegmentTailValidator;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

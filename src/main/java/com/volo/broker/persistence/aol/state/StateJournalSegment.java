@@ -2,7 +2,7 @@ package com.volo.broker.persistence.aol.state;
 
 import com.volo.broker.persistence.aol.codec.CodecException;
 import com.volo.broker.persistence.aol.io.AolFile;
-import com.volo.broker.persistence.aol.io.AolFileChannel;
+import com.volo.broker.persistence.aol.io.AolFileFactory;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -37,8 +37,14 @@ public final class StateJournalSegment implements Closeable {
     }
 
     public static StateJournalSegment create(Path stateDir, long baseStateSeq) throws IOException {
+        return create(stateDir, baseStateSeq, AolFileFactory.SYSTEM);
+    }
+
+    public static StateJournalSegment create(Path stateDir, long baseStateSeq, AolFileFactory fileFactory)
+            throws IOException {
+        Objects.requireNonNull(fileFactory, "fileFactory");
         Path segmentPath = stateDir.resolve(formatFileName(baseStateSeq));
-        AolFileChannel channel = AolFileChannel.createNew(segmentPath);
+        AolFile channel = fileFactory.createNew(segmentPath);
         try {
             StateSegmentHeader header = new StateSegmentHeader(
                     StateSegmentHeader.CURRENT_VERSION, (short) 0, baseStateSeq, System.currentTimeMillis());
@@ -53,7 +59,14 @@ public final class StateJournalSegment implements Closeable {
 
     public static StateJournalSegment openExisting(Path path, long expectedBaseStateSeq, boolean sealed)
             throws IOException {
-        AolFileChannel channel = AolFileChannel.openExisting(path);
+        return openExisting(path, expectedBaseStateSeq, sealed, AolFileFactory.SYSTEM);
+    }
+
+    public static StateJournalSegment openExisting(
+            Path path, long expectedBaseStateSeq, boolean sealed, AolFileFactory fileFactory
+    ) throws IOException {
+        Objects.requireNonNull(fileFactory, "fileFactory");
+        AolFile channel = fileFactory.openExisting(path);
         try {
             if (channel.size() < StateSegmentHeader.SIZE) {
                 throw new CodecException("State segment %s is smaller than header size %d"

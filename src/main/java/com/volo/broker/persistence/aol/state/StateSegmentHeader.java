@@ -1,7 +1,6 @@
 package com.volo.broker.persistence.aol.state;
 
-import com.volo.broker.persistence.aol.codec.CodecException;
-import com.volo.broker.persistence.aol.codec.Crc32cChecksum;
+import com.volo.broker.persistence.aol.codec.BinaryHeader32Codec;
 
 import java.nio.ByteBuffer;
 
@@ -22,48 +21,14 @@ public record StateSegmentHeader(short version, short flags, long baseStateSeq, 
 
     public static final int MAGIC = 0x414F4C53;
     public static final short CURRENT_VERSION = 1;
-    public static final int SIZE = 32;
-    private static final int CRC_COVERED_BYTES = SIZE - Integer.BYTES;
+    public static final int SIZE = BinaryHeader32Codec.SIZE;
 
     public ByteBuffer encode() {
-        ByteBuffer buf = ByteBuffer.allocate(SIZE);
-        buf.putInt(MAGIC);
-        buf.putShort(version);
-        buf.putShort(flags);
-        buf.putLong(baseStateSeq);
-        buf.putLong(createdAt);
-        buf.putInt(0); // reserved
-        int crc = Crc32cChecksum.compute(buf.slice(0, CRC_COVERED_BYTES));
-        buf.putInt(crc);
-        buf.flip();
-        return buf.asReadOnlyBuffer();
+        return BinaryHeader32Codec.encodeWithLongMeta(MAGIC, version, flags, baseStateSeq, createdAt);
     }
 
     public static StateSegmentHeader decode(ByteBuffer buf) {
-        if (buf.remaining() < SIZE) {
-            throw new CodecException("StateSegmentHeader requires %d bytes, got %d".formatted(SIZE, buf.remaining()));
-        }
-        int start = buf.position();
-        ByteBuffer crcRegion = buf.slice(start, CRC_COVERED_BYTES);
-
-        int magic = buf.getInt();
-        if (magic != MAGIC) {
-            throw new CodecException("Invalid StateSegmentHeader magic: 0x%08X".formatted(magic));
-        }
-        short version = buf.getShort();
-        if (version != CURRENT_VERSION) {
-            throw new CodecException.UnsupportedVersionException((byte) version);
-        }
-        short flags = buf.getShort();
-        long baseStateSeq = buf.getLong();
-        long createdAt = buf.getLong();
-        buf.getInt(); // reserved
-        int storedCrc = buf.getInt();
-
-        int computedCrc = Crc32cChecksum.compute(crcRegion);
-        if (storedCrc != computedCrc) {
-            throw new CodecException.ChecksumMismatchException(baseStateSeq, storedCrc, computedCrc);
-        }
-        return new StateSegmentHeader(version, flags, baseStateSeq, createdAt);
+        var h = BinaryHeader32Codec.decodeWithLongMeta(buf, MAGIC, CURRENT_VERSION, "StateSegmentHeader");
+        return new StateSegmentHeader(h.version(), h.flags(), h.baseId(), h.metaLong());
     }
 }

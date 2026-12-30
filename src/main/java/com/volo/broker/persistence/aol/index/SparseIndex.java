@@ -2,13 +2,12 @@ package com.volo.broker.persistence.aol.index;
 
 import com.volo.broker.persistence.aol.codec.CodecException;
 import com.volo.broker.persistence.aol.io.AolFile;
-import com.volo.broker.persistence.aol.io.AolFileChannel;
+import com.volo.broker.persistence.aol.io.AolFileFactory;
 import com.volo.broker.persistence.aol.segment.SegmentHeader;
 
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
 import java.util.Optional;
@@ -40,15 +39,29 @@ public final class SparseIndex implements Closeable {
     }
 
     public static SparseIndex create(Path indexDir, long baseOffset, int indexInterval) throws IOException {
+        return create(indexDir, baseOffset, indexInterval, AolFileFactory.SYSTEM);
+    }
+
+    public static SparseIndex create(
+            Path indexDir, long baseOffset, int indexInterval, AolFileFactory fileFactory
+    ) throws IOException {
         Objects.requireNonNull(indexDir, "indexDir");
-        Files.createDirectories(indexDir);
+        Objects.requireNonNull(fileFactory, "fileFactory");
+        fileFactory.ensureDirectory(indexDir);
         Path indexPath = indexDir.resolve(formatFileName(baseOffset));
-        Files.deleteIfExists(indexPath);
-        return createAtPath(indexPath, baseOffset, indexInterval);
+        fileFactory.deleteIfExists(indexPath);
+        return createAtPath(indexPath, baseOffset, indexInterval, fileFactory);
     }
 
     static SparseIndex createAtPath(Path indexPath, long baseOffset, int indexInterval) throws IOException {
-        AolFileChannel channel = AolFileChannel.createNew(indexPath);
+        return createAtPath(indexPath, baseOffset, indexInterval, AolFileFactory.SYSTEM);
+    }
+
+    static SparseIndex createAtPath(
+            Path indexPath, long baseOffset, int indexInterval, AolFileFactory fileFactory
+    ) throws IOException {
+        Objects.requireNonNull(fileFactory, "fileFactory");
+        AolFile channel = fileFactory.createNew(indexPath);
         try {
             SparseIndexHeader header = new SparseIndexHeader(
                     SparseIndexHeader.CURRENT_VERSION, (short) 0, baseOffset, indexInterval);
@@ -62,8 +75,15 @@ public final class SparseIndex implements Closeable {
 
     public static SparseIndex openExisting(Path path, long expectedBaseOffset, int expectedInterval)
             throws IOException {
+        return openExisting(path, expectedBaseOffset, expectedInterval, AolFileFactory.SYSTEM);
+    }
+
+    public static SparseIndex openExisting(
+            Path path, long expectedBaseOffset, int expectedInterval, AolFileFactory fileFactory
+    ) throws IOException {
         Objects.requireNonNull(path, "path");
-        AolFileChannel channel = AolFileChannel.openExisting(path);
+        Objects.requireNonNull(fileFactory, "fileFactory");
+        AolFile channel = fileFactory.openExisting(path);
         try {
             long size = channel.size();
             if (size < SparseIndexHeader.SIZE) {

@@ -11,7 +11,7 @@ import com.volo.broker.persistence.aol.engine.AolMpscEngine;
 import com.volo.broker.persistence.aol.engine.AolStorageEngine;
 import com.volo.broker.persistence.aol.engine.BatchConfig;
 import com.volo.broker.persistence.aol.engine.FsyncMode;
-import com.volo.broker.persistence.aol.io.SegmentTailValidator;
+import com.volo.broker.persistence.aol.segment.SegmentTailValidator;
 import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.aol.state.StateRecordCodec;
 import com.volo.broker.persistence.aol.state.StateTailValidator;

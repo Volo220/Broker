@@ -6,7 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.volo.broker.broker.queue.BrokerQueue;
 import com.volo.broker.broker.queue.settings.QueueSettings;
-import com.volo.broker.persistence.aol.io.AtomicFileRenamer;
+import com.volo.broker.persistence.aol.io.AtomicFileWriter;
 import com.volo.broker.persistence.aol.metadata.QueueStorageRegistry;
 import com.volo.broker.persistence.dto.StoredQueueDto;
 import org.slf4j.Logger;
@@ -16,7 +16,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -32,7 +31,6 @@ import java.util.OptionalLong;
 public class FileQueueMetadataStore implements QueueMetadataStore {
 
     private static final Logger log = LoggerFactory.getLogger(FileQueueMetadataStore.class);
-    private static final String QUEUE_META_TMP_FILE = "queue.json.tmp";
 
     public record QueueMetadataRecord(
             long queueId,
@@ -73,13 +71,9 @@ public class FileQueueMetadataStore implements QueueMetadataStore {
         Objects.requireNonNull(settings, "settings must not be null");
 
         long queueId = registry.getOrAllocateId(queuePath);
-        Path queueDirectory = registry.queueDir(queueId);
         Path targetFile = registry.manifestFile(queueId);
-        Path tmpFile = queueDirectory.resolve(QUEUE_META_TMP_FILE);
 
         try {
-            Files.createDirectories(queueDirectory);
-
             QueueMetadataRecord record = new QueueMetadataRecord(
                     queueId,
                     queuePath,
@@ -88,20 +82,10 @@ public class FileQueueMetadataStore implements QueueMetadataStore {
             );
 
             byte[] jsonBytes = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(record);
-
-            Files.write(tmpFile, jsonBytes,
-                    StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING,
-                    StandardOpenOption.WRITE,
-                    StandardOpenOption.SYNC);
-
-            AtomicFileRenamer.rename(tmpFile, targetFile);
+            AtomicFileWriter.writeAtomically(targetFile, jsonBytes);
 
             log.info("Persisted metadata for queue '{}' (id={}) to '{}'", queuePath, queueId, targetFile);
         } catch (IOException e) {
-            try {
-                Files.deleteIfExists(tmpFile);
-            } catch (IOException ignored) {}
             throw new UncheckedIOException("Failed to persist queue metadata for '" + queuePath + "'", e);
         }
     }

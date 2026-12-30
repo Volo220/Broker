@@ -14,7 +14,7 @@ public final class AolFileChannel implements AolFile {
     private final Path filePath;
     private final FileChannel channel;
 
-    private long writePosition;
+    private volatile long writePosition;
 
 
     /**

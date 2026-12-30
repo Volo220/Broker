@@ -3,7 +3,7 @@ package com.volo.broker.persistence.aol.index;
 import com.volo.broker.persistence.aol.codec.CodecException;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.io.AolFile;
-import com.volo.broker.persistence.aol.io.AtomicFileRenamer;
+import com.volo.broker.persistence.aol.io.AtomicFileWriter;
 import com.volo.broker.persistence.aol.segment.DataSegment;
 import com.volo.broker.persistence.aol.segment.SegmentHeader;
 import org.slf4j.Logger;
@@ -70,21 +70,16 @@ public final class SparseIndexBuilder {
         Objects.requireNonNull(indexDir, "indexDir");
         Objects.requireNonNull(policy, "policy");
 
-        Files.createDirectories(indexDir);
         long baseOffset = segment.baseOffset();
         int interval = policy.indexIntervalRecords();
         Path target = indexDir.resolve(SparseIndex.formatFileName(baseOffset));
         Path tmp = indexDir.resolve(SparseIndex.formatFileName(baseOffset) + ".tmp");
-        Files.deleteIfExists(tmp);
 
-        try (SparseIndex tmpIndex = SparseIndex.createAtPath(tmp, baseOffset, interval)) {
-            populateIndexFromSegment(segment.file(), tmpIndex, interval);
-        } catch (IOException | RuntimeException e) {
-            Files.deleteIfExists(tmp);
-            throw e;
-        }
-
-        AtomicFileRenamer.rename(tmp, target);
+        AtomicFileWriter.replaceAtomically(target, tmp, tmpPath -> {
+            try (SparseIndex tmpIndex = SparseIndex.createAtPath(tmpPath, baseOffset, interval)) {
+                populateIndexFromSegment(segment.file(), tmpIndex, interval);
+            }
+        });
         return SparseIndex.openExisting(target, baseOffset, interval);
     }
 
