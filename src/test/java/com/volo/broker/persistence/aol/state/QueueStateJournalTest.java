@@ -113,6 +113,32 @@ class QueueStateJournalTest {
         }
     }
 
+    @Test
+    @DisplayName("deletes sealed state segments up to maxAppliedStateSeq without deleting active segment")
+    void deletes_sealed_segments_up_to_seq() throws IOException {
+        // Header (32B) + 2 records (2 * 36B = 72B) = 104B -> 2 records per segment
+        StateJournalRolloverPolicy policy = new StateJournalRolloverPolicy(104L);
+        try (QueueStateJournal journal = QueueStateJournal.open(stateDir, policy, codec, tailValidator)) {
+            for (int i = 0; i < 6; i++) {
+                journal.append(StateOpType.ACK, i, 1000L + i);
+            }
+            // Segments: [0..1], [2..3], [4..5 (active)]
+            assertThat(journal.segmentCount()).isEqualTo(3);
+            assertThat(journal.lastWrittenStateSeq()).isEqualTo(5L);
+            assertThat(journal.totalSizeBytes()).isGreaterThan(0L);
+
+            int deleted = journal.deleteSegmentsUpTo(2L);
+            // Segment [0..1] has nextBaseSeq=2 <= 2+1; segment [2..3] has nextBaseSeq=4 > 3
+            assertThat(deleted).isEqualTo(1);
+            assertThat(listStateSegmentNames()).containsExactly(2L, 4L);
+
+            // Even with maxAppliedStateSeq=5, active segment [4..5] is never deleted
+            int deletedMore = journal.deleteSegmentsUpTo(5L);
+            assertThat(deletedMore).isEqualTo(1);
+            assertThat(listStateSegmentNames()).containsExactly(4L);
+        }
+    }
+
     private List<Long> listStateSegmentNames() throws IOException {
         try (var stream = Files.list(stateDir)) {
             return stream

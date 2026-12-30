@@ -98,4 +98,43 @@ class QueueSegmentStateTrackerTest {
         assertThat(tracker.segmentState(0L).liveCount()).isEqualTo(1);
         assertThat(tracker.segmentState(3L).liveCount()).isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("restores from snapshot and applies delta removals accurately")
+    void restores_from_snapshot_and_applies_delta_replay() {
+        QueueSegmentStateTracker original = new QueueSegmentStateTracker();
+        original.registerSegment(0L, true);
+        original.onMessageAppended(0L, 0L);
+        original.onMessageAppended(0L, 1L);
+        original.onMessageAppended(0L, 2L);
+        original.markRemoved(0L);
+
+        original.registerSegment(3L, false);
+        original.onMessageAppended(3L, 3L);
+        original.onMessageAppended(3L, 4L);
+
+        var snapshots = original.snapshotAll();
+        assertThat(snapshots).hasSize(2);
+
+        QueueSegmentStateTracker restored = new QueueSegmentStateTracker();
+        java.util.Map<Long, Long> checkpointLastOffsets = new java.util.HashMap<>();
+        for (var snap : snapshots) {
+            restored.restoreSegment(snap, snap.sealed());
+            checkpointLastOffsets.put(snap.baseOffset(), snap.lastOffset());
+        }
+
+        // Delta replay: offset 1 (<= checkpoint lastOffset) and offset 5 (> checkpoint lastOffset)
+        restored.markRemovedDuringDeltaReplay(1L, checkpointLastOffsets);
+        restored.markRemovedDuringDeltaReplay(5L, checkpointLastOffsets);
+
+        assertThat(restored.segmentState(0L).liveCount()).isEqualTo(1);
+        assertThat(restored.segmentState(0L).isRemoved(0L)).isTrue();
+        assertThat(restored.segmentState(0L).isRemoved(1L)).isTrue();
+        assertThat(restored.segmentState(0L).isRemoved(2L)).isFalse();
+
+        assertThat(restored.segmentState(3L).liveCount()).isEqualTo(2);
+        assertThat(restored.registerRecoveredMessage(3L, 5L)).isFalse();
+        assertThat(restored.registerRecoveredMessage(3L, 6L)).isTrue();
+        assertThat(restored.segmentState(3L).liveCount()).isEqualTo(3);
+    }
 }

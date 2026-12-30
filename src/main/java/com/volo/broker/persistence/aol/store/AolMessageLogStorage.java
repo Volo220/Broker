@@ -4,6 +4,8 @@ import com.volo.broker.broker.message.QueuedMessage;
 import com.volo.broker.persistence.aol.api.MessageLogStorage;
 import com.volo.broker.persistence.aol.api.RecoveryResult;
 import com.volo.broker.persistence.aol.api.WriteResult;
+import com.volo.broker.persistence.aol.checkpoint.AolCheckpointCoordinator;
+import com.volo.broker.persistence.aol.checkpoint.CheckpointStore;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.engine.AolMpscEngine;
 import com.volo.broker.persistence.aol.engine.AolStorageEngine;
@@ -42,6 +44,7 @@ public final class AolMessageLogStorage implements MessageLogStorage {
     private final StateTailValidator stateTailValidator;
     private final QueueLogRecovery recovery;
     private final AolMpscEngine mpscEngine;
+    private final AolCheckpointCoordinator checkpointCoordinator;
     private final ConcurrentHashMap<String, QueueLogHandle> openHandles = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final StorageShutdownHook shutdownHook;
@@ -62,11 +65,14 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         this.tailValidator = new SegmentTailValidator(codec);
         this.stateCodec = new StateRecordCodec();
         this.stateTailValidator = new StateTailValidator(stateCodec);
+        CheckpointStore checkpointStore = new CheckpointStore();
         this.recovery = new QueueLogRecovery(
                 registry, options.dataRolloverPolicy(), options.sparseIndexPolicy(),
-                options.stateRolloverPolicy(), codec, tailValidator, stateCodec, stateTailValidator);
+                options.stateRolloverPolicy(), codec, tailValidator, stateCodec, stateTailValidator, checkpointStore);
         this.mpscEngine = new AolMpscEngine(
                 codec, options.dataBatchConfig(), options.ackBatchConfig(), options.fsyncMode());
+        this.checkpointCoordinator = new AolCheckpointCoordinator(
+                registry, mpscEngine, checkpointStore, options.checkpointPolicy());
         this.syncAck = options.syncAck();
         this.shutdownHook = StorageShutdownHook.register(this);
     }
@@ -123,6 +129,7 @@ public final class AolMessageLogStorage implements MessageLogStorage {
         QueueLogHandle previous = openHandles.put(queuePath, rec.handle());
         mpscEngine.registerQueue(queuePath, rec.handle().dataLog(), rec.handle().stateJournal(),
                 rec.tracker(), rec.result().nextQueueOffset());
+        checkpointCoordinator.onQueueRecovered(queuePath, rec.loadedCheckpoint());
         if (previous != null) {
             log.warn("Queue '{}' was already recovered — closing old files.", queuePath);
             previous.close();
@@ -135,6 +142,7 @@ public final class AolMessageLogStorage implements MessageLogStorage {
     @Override
     public synchronized void deleteQueue(String queuePath) throws IOException {
         validateQueuePath(queuePath);
+        checkpointCoordinator.onQueueRemoved(queuePath);
         mpscEngine.unregisterQueue(queuePath);
         QueueLogHandle handle = openHandles.remove(queuePath);
         if (handle != null) {
@@ -150,11 +158,25 @@ public final class AolMessageLogStorage implements MessageLogStorage {
     }
 
     @Override
+    public boolean checkpoint(String queuePath) throws IOException {
+        validateQueuePath(queuePath);
+        return checkpointCoordinator.checkpointQueue(queuePath, true);
+    }
+
+    @Override
+    public int checkpointAllDue() {
+        return checkpointCoordinator.checkpointAllDue(openHandles.keySet());
+    }
+
+    @Override
     public void close() throws IOException {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
         shutdownHook.unregisterQuietly();
+        if (options.checkpointPolicy().checkpointOnClose()) {
+            checkpointAllDue();
+        }
         IOException firstError = closeEngineAndHandles();
         StorageShutdownHook.logFsyncStats(getDataForceCount(), getAckForceCount());
         openHandles.clear();

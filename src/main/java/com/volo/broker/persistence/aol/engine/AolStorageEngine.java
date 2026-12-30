@@ -2,13 +2,16 @@ package com.volo.broker.persistence.aol.engine;
 
 import com.volo.broker.broker.message.QueuedMessage;
 import com.volo.broker.persistence.aol.api.WriteResult;
+import com.volo.broker.persistence.aol.checkpoint.CheckpointCapture;
 import com.volo.broker.persistence.aol.io.AolFile;
 import com.volo.broker.persistence.aol.segment.QueueDataLog;
 import com.volo.broker.persistence.aol.state.QueueSegmentStateTracker;
 import com.volo.broker.persistence.aol.state.QueueStateJournal;
+import com.volo.broker.persistence.aol.state.StateJournalSegment;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -104,6 +107,23 @@ public interface AolStorageEngine extends Closeable {
      */
     default long getAckForceCount() {
         return 0L;
+    }
+
+    /**
+     * Captures a consistent checkpoint snapshot on the writer thread after flushing any pending batch.
+     */
+    default CompletableFuture<CheckpointCapture> captureCheckpoint(String queuePath) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("captureCheckpoint not supported"));
+    }
+
+    /**
+     * Detaches sealed state journal segments whose records are all {@code <= maxAppliedStateSeq}.
+     */
+    default CompletableFuture<List<StateJournalSegment>> detachObsoleteStateSegments(
+            String queuePath,
+            long maxAppliedStateSeq
+    ) {
+        return CompletableFuture.completedFuture(List.of());
     }
 
     @Override

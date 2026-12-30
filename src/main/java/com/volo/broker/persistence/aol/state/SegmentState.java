@@ -1,5 +1,7 @@
 package com.volo.broker.persistence.aol.state;
 
+import com.volo.broker.persistence.aol.checkpoint.SegmentSnapshot;
+
 import java.util.BitSet;
 
 /**
@@ -10,16 +12,46 @@ public final class SegmentState {
     private final long baseOffset;
     private long lastOffset;
     private boolean sealed;
-    private final BitSet removedBitmap = new BitSet();
+    private final BitSet removedBitmap;
     private int liveCount;
 
     public SegmentState(long baseOffset, boolean sealed) {
+        this(baseOffset, baseOffset - 1L, sealed, 0, new BitSet());
+    }
+
+    private SegmentState(long baseOffset, long lastOffset, boolean sealed, int liveCount, BitSet removedBitmap) {
         if (baseOffset < 0) {
             throw new IllegalArgumentException("baseOffset must be >= 0, got: " + baseOffset);
         }
         this.baseOffset = baseOffset;
-        this.lastOffset = baseOffset - 1L;
+        this.lastOffset = lastOffset;
         this.sealed = sealed;
+        this.liveCount = liveCount;
+        this.removedBitmap = removedBitmap;
+    }
+
+    public static SegmentState fromSnapshot(SegmentSnapshot snapshot, boolean sealed) {
+        BitSet bitmap = BitSet.valueOf(snapshot.removedBitmapBytes());
+        return new SegmentState(snapshot.baseOffset(), snapshot.lastOffset(), sealed, snapshot.liveCount(), bitmap);
+    }
+
+    public SegmentSnapshot toSnapshot() {
+        return new SegmentSnapshot(baseOffset, lastOffset, liveCount, sealed, removedBitmap.toByteArray());
+    }
+
+    public boolean isRemoved(long queueOffset) {
+        if (queueOffset < baseOffset) {
+            return false;
+        }
+        return removedBitmap.get(toBitIndex(queueOffset));
+    }
+
+    public void markRemovedDuringDeltaReplay(long queueOffset, long checkpointLastOffset) {
+        if (queueOffset <= checkpointLastOffset) {
+            markRemoved(queueOffset);
+        } else {
+            markRemovedDuringReplay(queueOffset);
+        }
     }
 
     public void onMessageAppended(long queueOffset) {

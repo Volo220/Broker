@@ -263,6 +263,30 @@ class QueueDataLogTest {
         }
     }
 
+    @Test
+    @DisplayName("scanLiveRecords skips removed offsets without decoding payloads or leaking direct buffers")
+    void scanLiveRecordsSkipsRemovedWithoutLeaks() throws IOException {
+        NettyPayloadAllocator allocator = new NettyPayloadAllocator(16);
+        DataRecordCodec nettyCodec = new DataRecordCodec(allocator);
+        SegmentTailValidator nettyTailValidator = new SegmentTailValidator(nettyCodec);
+
+        try (QueueDataLog log = QueueDataLog.open(
+                dataDir, SegmentRolloverPolicy.DEFAULT, nettyCodec, nettyTailValidator)) {
+            for (long i = 0; i < 6; i++) {
+                log.append(msg(i, 128), i);
+            }
+            DataSegment segment = log.segments().iterator().next();
+            List<Long> liveOffsets = new ArrayList<>();
+            segment.scanLiveRecords(nettyCodec, offset -> offset % 2 == 0, rec -> {
+                liveOffsets.add(rec.queueOffset());
+                rec.message().getPayload().release();
+            });
+
+            assertThat(liveOffsets).containsExactly(1L, 3L, 5L);
+            assertThat(allocator.liveBuffers()).isZero();
+        }
+    }
+
     private List<Long> listSegmentNames() throws IOException {
         if (!Files.exists(dataDir)) {
             return List.of();

@@ -2,17 +2,21 @@ package com.volo.broker.persistence.aol.engine;
 
 import com.volo.broker.broker.message.QueuedMessage;
 import com.volo.broker.persistence.aol.api.WriteResult;
+import com.volo.broker.persistence.aol.checkpoint.CheckpointCapture;
+import com.volo.broker.persistence.aol.checkpoint.SegmentSnapshot;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.io.AolFile;
 import com.volo.broker.persistence.aol.segment.QueueDataLog;
 import com.volo.broker.persistence.aol.state.QueueSegmentStateTracker;
 import com.volo.broker.persistence.aol.state.QueueStateJournal;
+import com.volo.broker.persistence.aol.state.StateJournalSegment;
 import com.volo.broker.persistence.aol.state.StateOpType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
@@ -136,5 +140,19 @@ final class QueueWriteState {
 
     long nextOffset() {
         return nextOffset;
+    }
+
+    CheckpointCapture captureCheckpoint() {
+        long lastStateSeq = stateJournal != null ? stateJournal.lastWrittenStateSeq() : -1L;
+        long stateBytes = stateJournal != null ? stateJournal.totalSizeBytes() : 0L;
+        List<SegmentSnapshot> snapshots = stateTracker != null ? stateTracker.snapshotAll() : List.of();
+        return new CheckpointCapture(lastStateSeq, nextOffset, stateBytes, snapshots);
+    }
+
+    List<StateJournalSegment> detachObsoleteStateSegments(long maxAppliedStateSeq) {
+        if (stateJournal == null) {
+            return List.of();
+        }
+        return stateJournal.detachSegmentsUpTo(maxAppliedStateSeq);
     }
 }

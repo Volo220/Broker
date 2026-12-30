@@ -14,6 +14,8 @@ import com.volo.broker.persistence.FileQueueMetadataStore;
 import com.volo.broker.persistence.MessageStore;
 import com.volo.broker.persistence.QueueMetadataStore;
 import com.volo.broker.persistence.aol.api.MessageLogStorage;
+import com.volo.broker.persistence.aol.checkpoint.AolCheckpointTask;
+import com.volo.broker.persistence.aol.checkpoint.CheckpointPolicy;
 import com.volo.broker.persistence.aol.engine.BatchConfig;
 import com.volo.broker.persistence.aol.engine.FsyncMode;
 import com.volo.broker.persistence.aol.index.SparseIndexPolicy;
@@ -55,6 +57,29 @@ public class PersistenceConfig {
 
     @Value("${broker.aol.index-interval-records:64}")
     private int indexIntervalRecords;
+
+    @Value("${broker.aol.checkpoint-state-bytes-threshold:67108864}")
+    private long checkpointStateBytesThreshold;
+
+    @Value("${broker.aol.checkpoint-interval-ms:300000}")
+    private long checkpointIntervalMs;
+
+    @Value("${broker.aol.checkpoint-max-retained:2}")
+    private int checkpointMaxRetained;
+
+    @Value("${broker.aol.checkpoint-check-period-seconds:30}")
+    private long checkpointCheckPeriodSeconds;
+
+    @Bean
+    public CheckpointPolicy checkpointPolicy() {
+        return new CheckpointPolicy(
+                checkpointStateBytesThreshold,
+                checkpointIntervalMs,
+                checkpointMaxRetained,
+                checkpointCheckPeriodSeconds,
+                false
+        );
+    }
 
     @Bean
     public SparseIndexPolicy sparseIndexPolicy() {
@@ -99,12 +124,18 @@ public class PersistenceConfig {
             SegmentRolloverPolicy rolloverPolicy,
             StateJournalRolloverPolicy stateRolloverPolicy,
             SparseIndexPolicy sparseIndexPolicy,
+            CheckpointPolicy checkpointPolicy,
             PayloadAllocator payloadAllocator
     ) throws IOException {
         AolStorageOptions options = new AolStorageOptions(
                 syncAck, batchConfig, ackBatchConfig, FsyncMode.PARALLEL,
-                rolloverPolicy, stateRolloverPolicy, payloadAllocator, sparseIndexPolicy);
+                rolloverPolicy, stateRolloverPolicy, payloadAllocator, sparseIndexPolicy, checkpointPolicy);
         return new AolMessageLogStorage(registry, options);
+    }
+
+    @Bean
+    public AolCheckpointTask aolCheckpointTask(MessageLogStorage messageLogStorage, CheckpointPolicy checkpointPolicy) {
+        return new AolCheckpointTask(messageLogStorage, checkpointPolicy);
     }
 
     @Bean(destroyMethod = "close")

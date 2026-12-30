@@ -142,11 +142,29 @@ final class MpscBatchWriter implements Closeable {
             switch (task) {
                 case AolWriteTask.DataTask dt -> state.appendData(dt.message(), dt.future(), codec, batch);
                 case AolWriteTask.StateTask st -> state.appendState(st.opType(), st.queueOffset(), st.future(), batch);
+                case AolWriteTask.CheckpointCaptureTask ct -> handleCapture(ct, state, batch);
+                case AolWriteTask.DetachObsoleteStateSegmentsTask dt ->
+                        dt.future().complete(state.detachObsoleteStateSegments(dt.maxAppliedStateSeq()));
             }
         } catch (Throwable t) {
             recordFailure(t);
             task.fail(t);
         }
+    }
+
+    private void handleCapture(
+            AolWriteTask.CheckpointCaptureTask ct,
+            QueueWriteState state,
+            WriteBatchBuffer batch
+    ) {
+        if (!batch.isEmpty()) {
+            commitBatch(batch);
+        }
+        if (failure != null) {
+            ct.fail(failure);
+            return;
+        }
+        ct.future().complete(state.captureCheckpoint());
     }
 
     private void commitBatch(WriteBatchBuffer batch) {

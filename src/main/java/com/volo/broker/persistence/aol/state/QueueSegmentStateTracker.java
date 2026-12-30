@@ -1,5 +1,7 @@
 package com.volo.broker.persistence.aol.state;
 
+import com.volo.broker.persistence.aol.checkpoint.SegmentSnapshot;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +80,28 @@ public final class QueueSegmentStateTracker {
 
     public void removeSegment(long baseOffset) {
         segments.remove(baseOffset);
+    }
+
+    public List<SegmentSnapshot> snapshotAll() {
+        List<SegmentSnapshot> snapshots = new ArrayList<>(segments.size());
+        for (SegmentState state : segments.values()) {
+            snapshots.add(state.toSnapshot());
+        }
+        return snapshots;
+    }
+
+    public void restoreSegment(SegmentSnapshot snapshot, boolean sealed) {
+        segments.put(snapshot.baseOffset(), SegmentState.fromSnapshot(snapshot, sealed));
+    }
+
+    public void markRemovedDuringDeltaReplay(long queueOffset, Map<Long, Long> checkpointLastOffsets) {
+        Map.Entry<Long, SegmentState> entry = segments.floorEntry(queueOffset);
+        if (entry == null) {
+            return;
+        }
+        long base = entry.getKey();
+        long cpLastOffset = checkpointLastOffsets.getOrDefault(base, base - 1L);
+        entry.getValue().markRemovedDuringDeltaReplay(queueOffset, cpLastOffset);
     }
 
     public SegmentState segmentState(long baseOffset) {

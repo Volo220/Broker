@@ -57,5 +57,23 @@ public interface MessageLogStorage extends Closeable {
      * @throws IOException if a physical I/O error occurs
      */
     void deleteQueue(String queuePath) throws IOException;
+
+    /**
+     * Forces a checkpoint snapshot and obsolete state-log cleanup for the given queue.
+     *
+     * @return {@code true} if a checkpoint was written
+     */
+    default boolean checkpoint(String queuePath) throws IOException {
+        return false;
+    }
+
+    /**
+     * Evaluates checkpoint triggers for all open queues and writes due snapshots.
+     *
+     * @return number of checkpoints written
+     */
+    default int checkpointAllDue() {
+        return 0;
+    }
 }
 

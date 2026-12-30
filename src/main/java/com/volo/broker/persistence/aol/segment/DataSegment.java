@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 
 /**
  * Represents a single immutable-once-sealed AOL data segment file ({@code %020d.log}).
@@ -194,20 +195,39 @@ public final class DataSegment implements Closeable {
     }
 
     public void scanRecords(DataRecordCodec codec, Consumer<DecodedRecord> visitor) throws IOException {
+        scanLiveRecords(codec, offset -> false, visitor);
+    }
+
+    public void scanLiveRecords(
+            DataRecordCodec codec,
+            LongPredicate isRemoved,
+            Consumer<DecodedRecord> visitor
+    ) throws IOException {
         Objects.requireNonNull(codec, "codec");
+        Objects.requireNonNull(isRemoved, "isRemoved");
         Objects.requireNonNull(visitor, "visitor");
 
         long pos = SegmentHeader.SIZE;
         long fileSize = file.size();
-        while (pos + RECORD_LEN_FIELD <= fileSize) {
-            int recordLength = file.read(pos, RECORD_LEN_FIELD).getInt();
+        ByteBuffer prefix = ByteBuffer.allocate(SparseIndexBuilder.RECORD_PREFIX_BYTES);
+
+        while (pos + SparseIndexBuilder.RECORD_PREFIX_BYTES <= fileSize) {
+            prefix.clear();
+            file.read(pos, prefix);
+            prefix.flip();
+            int recordLength = prefix.getInt();
+            prefix.get(); // version
+            prefix.get(); // flags
+            long queueOffset = prefix.getLong();
+
             long recordEnd = pos + RECORD_LEN_FIELD + recordLength;
             if (recordLength < MIN_BODY_BYTES || recordEnd > fileSize) {
                 break;
             }
-            DecodedRecord decoded = codec.decode(file, pos, recordLength);
-            updateLastOffset(decoded.queueOffset());
-            visitor.accept(decoded);
+            updateLastOffset(queueOffset);
+            if (!isRemoved.test(queueOffset)) {
+                visitor.accept(codec.decode(file, pos, recordLength));
+            }
             pos = recordEnd;
         }
     }

@@ -2,14 +2,17 @@ package com.volo.broker.persistence.aol.engine;
 
 import com.volo.broker.broker.message.QueuedMessage;
 import com.volo.broker.persistence.aol.api.WriteResult;
+import com.volo.broker.persistence.aol.checkpoint.CheckpointCapture;
 import com.volo.broker.persistence.aol.codec.DataRecordCodec;
 import com.volo.broker.persistence.aol.io.AolFile;
 import com.volo.broker.persistence.aol.segment.QueueDataLog;
 import com.volo.broker.persistence.aol.state.QueueSegmentStateTracker;
 import com.volo.broker.persistence.aol.state.QueueStateJournal;
+import com.volo.broker.persistence.aol.state.StateJournalSegment;
 import com.volo.broker.persistence.aol.state.StateOpType;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -140,6 +143,25 @@ public final class AolMpscEngine implements AolStorageEngine {
         Objects.requireNonNull(queuePath, "queuePath");
         CompletableFuture<Void> future = new CompletableFuture<>();
         writer.submit(new AolWriteTask.StateTask(queuePath, queueOffset, opType, future));
+        return future;
+    }
+
+    @Override
+    public CompletableFuture<CheckpointCapture> captureCheckpoint(String queuePath) {
+        Objects.requireNonNull(queuePath, "queuePath");
+        CompletableFuture<CheckpointCapture> future = new CompletableFuture<>();
+        writer.submit(new AolWriteTask.CheckpointCaptureTask(queuePath, future));
+        return future;
+    }
+
+    @Override
+    public CompletableFuture<List<StateJournalSegment>> detachObsoleteStateSegments(
+            String queuePath,
+            long maxAppliedStateSeq
+    ) {
+        Objects.requireNonNull(queuePath, "queuePath");
+        CompletableFuture<List<StateJournalSegment>> future = new CompletableFuture<>();
+        writer.submit(new AolWriteTask.DetachObsoleteStateSegmentsTask(queuePath, maxAppliedStateSeq, future));
         return future;
     }
 

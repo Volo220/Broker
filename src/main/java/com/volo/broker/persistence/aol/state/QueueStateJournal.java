@@ -10,7 +10,10 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.TreeMap;
@@ -98,13 +101,62 @@ public final class QueueStateJournal implements Closeable {
 
     public void replayAfter(long afterStateSeq, Consumer<StateRecord> visitor) throws IOException {
         Objects.requireNonNull(visitor, "visitor");
-        for (StateJournalSegment segment : segments.values()) {
+        List<StateJournalSegment> list = new ArrayList<>(segments.values());
+        for (int i = 0; i < list.size(); i++) {
+            StateJournalSegment segment = list.get(i);
+            boolean canSkip = segment.isSealed()
+                    && i + 1 < list.size()
+                    && list.get(i + 1).baseStateSeq() <= afterStateSeq + 1L;
+            if (canSkip) {
+                continue;
+            }
             segment.scanRecords(codec, rec -> {
                 if (rec.stateSeq() > afterStateSeq) {
                     visitor.accept(rec);
                 }
             });
         }
+    }
+
+    public List<StateJournalSegment> detachSegmentsUpTo(long maxAppliedStateSeq) {
+        if (maxAppliedStateSeq < 0L || segments.size() <= 1) {
+            return List.of();
+        }
+        List<StateJournalSegment> detached = new ArrayList<>();
+        Iterator<Map.Entry<Long, StateJournalSegment>> it = segments.entrySet().iterator();
+        StateJournalSegment current = it.next().getValue();
+        while (it.hasNext()) {
+            StateJournalSegment next = it.next().getValue();
+            if (current.isSealed() && current != activeSegment && next.baseStateSeq() <= maxAppliedStateSeq + 1L) {
+                detached.add(current);
+            }
+            current = next;
+        }
+        for (StateJournalSegment seg : detached) {
+            segments.remove(seg.baseStateSeq());
+        }
+        return detached;
+    }
+
+    public int deleteSegmentsUpTo(long maxAppliedStateSeq) throws IOException {
+        List<StateJournalSegment> detached = detachSegmentsUpTo(maxAppliedStateSeq);
+        for (StateJournalSegment seg : detached) {
+            seg.close();
+            Files.deleteIfExists(seg.path());
+        }
+        return detached.size();
+    }
+
+    public long totalSizeBytes() {
+        long total = 0L;
+        for (StateJournalSegment segment : segments.values()) {
+            total += segment.size();
+        }
+        return total;
+    }
+
+    public long lastWrittenStateSeq() {
+        return nextStateSeq - 1L;
     }
 
     public long nextStateSeq() {

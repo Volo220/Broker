@@ -17,6 +17,10 @@ broker:
     max-message-bytes: 67108864
     state-segment-target-bytes: 16777216
     index-interval-records: 64
+    checkpoint-state-bytes-threshold: 67108864
+    checkpoint-interval-ms: 5000
+    checkpoint-max-retained: 2
+    checkpoint-check-period-seconds: 3
     
   flow-control:
     enabled: true
